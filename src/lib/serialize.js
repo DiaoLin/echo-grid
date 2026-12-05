@@ -1,6 +1,10 @@
 import { config } from '../config.js';
 import { formatInOffset } from './time.js';
 
+const numberOrNull = (value) => (value === null || value === undefined
+  ? null
+  : Number(value));
+
 export function serializeReading(row) {
   return {
     id: Number(row.id),
@@ -9,6 +13,9 @@ export function serializeReading(row) {
     time: formatInOffset(row.measured_at, config.tzOffsetMinutes),
     db: Number(row.db),
     period: row.period,
+    pressure: numberOrNull(row.pressure),
+    temperature: numberOrNull(row.temperature),
+    humidity: numberOrNull(row.humidity),
     created_at: row.created_at
       ? formatInOffset(row.created_at, config.tzOffsetMinutes)
       : null,
@@ -27,6 +34,9 @@ export function serializePoint(row) {
           time: formatInOffset(row.last_time, config.tzOffsetMinutes),
           db: Number(row.last_db),
           period: row.last_period,
+          pressure: numberOrNull(row.last_pressure),
+          temperature: numberOrNull(row.last_temperature),
+          humidity: numberOrNull(row.last_humidity),
         }
       : null,
   };

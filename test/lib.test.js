@@ -49,13 +49,39 @@ test('validateReading 规范化字段', () => {
     time: '2026-12-05 10:30:00',
     db: '62.34',
     period: '课间',
+    pressure: '1013.26',
+    temperature: '25.64',
+    humidity: '60.25',
   });
 
   assert.equal(reading.point_id, 'P01');
   assert.equal(reading.location, '教学楼A走廊');
   assert.equal(reading.db, 62.3);
   assert.equal(reading.period, '课间');
+  assert.equal(reading.pressure, 1013.3);
+  assert.equal(reading.temperature, 25.6);
+  assert.equal(reading.humidity, 60.3);
   assert.equal(reading.measured_at.toISOString(), '2026-12-05T02:30:00.000Z');
+});
+
+test('validateReading 允许省略气压和温湿度字段', () => {
+  const reading = validateReading({
+    point_id: 'P01',
+    location: '操场',
+    db: 55,
+  });
+
+  assert.equal(reading.pressure, null);
+  assert.equal(reading.temperature, null);
+  assert.equal(reading.humidity, null);
+});
+
+test('validateReading 拒绝越界的气压和温湿度', () => {
+  const base = { point_id: 'P01', location: '操场', db: 55 };
+
+  assert.throws(() => validateReading({ ...base, pressure: 1200 }), ValidationError);
+  assert.throws(() => validateReading({ ...base, temperature: 90 }), ValidationError);
+  assert.throws(() => validateReading({ ...base, humidity: 101 }), ValidationError);
 });
 
 test('validateReading 缺少 period 时自动推断', () => {
@@ -129,10 +155,16 @@ test('toCsv 输出 README 约定的表头', () => {
       time: '2026-12-05T10:30:00+08:00',
       db: 62.3,
       period: '课间',
+      pressure: 1013.2,
+      temperature: 25.6,
+      humidity: 60.2,
     },
   ]);
 
   const [header, row] = csv.trimEnd().split('\r\n');
-  assert.equal(header, 'point_id,location,time,db,period');
-  assert.equal(row, 'P01,教学楼A走廊,2026-12-05T10:30:00+08:00,62.3,课间');
+  assert.equal(header, 'point_id,location,time,db,period,pressure,temperature,humidity');
+  assert.equal(
+    row,
+    'P01,教学楼A走廊,2026-12-05T10:30:00+08:00,62.3,课间,1013.2,25.6,60.2',
+  );
 });
