@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { createApp } from './app.js';
-import { assertDatabaseConfigured } from './config.js';
-import { pool, query } from './db.js';
+import { initializeDatabase } from './db-setup.js';
+import { pool } from './db.js';
 
 const app = createApp();
 
@@ -17,19 +17,12 @@ async function main() {
   }
 
   try {
-    assertDatabaseConfigured();
+    console.log('正在检查数据库并执行迁移…');
+    await initializeDatabase();
   } catch (err) {
-    console.error(err.message);
-    process.exitCode = 1;
-    await pool.end();
-    return;
-  }
-
-  try {
-    await query('select 1');
-  } catch (err) {
-    console.error('无法连接 PostgreSQL，请检查 DATABASE_URL 和数据库是否已启动。');
+    console.error('数据库初始化失败，请检查 DATABASE_URL 和数据库配置。');
     console.error(`原因：${err.message}`);
+    if (err.hint) console.error(`提示：${err.hint}`);
     process.exitCode = 1;
     await pool.end();
     return;
