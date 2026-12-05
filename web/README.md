@@ -158,7 +158,10 @@ Content-Type: application/json
   "location": "教学楼A走廊",
   "time": "2026-12-05 10:30:00",
   "db": 62.3,
-  "period": "课间"
+  "period": "课间",
+  "pressure": 1013.2,
+  "temperature": 25.6,
+  "humidity": 60.2
 }
 ```
 
@@ -167,6 +170,11 @@ Content-Type: application/json
 - `time`：可选，默认当前时间；支持 `YYYY-MM-DD HH:mm:ss`、ISO 8601、`YYYY-MM-DD`
 - `db`：必填，0—200，保留 1 位小数
 - `period`：可选，只能是 `课间` / `午休` / `放学`；省略时按时间推断
+- `pressure`：可选，气压，单位 hPa，300—1100，保留 1 位小数
+- `temperature`：可选，温度，单位 °C，-40—85，保留 1 位小数
+- `humidity`：可选，相对湿度，单位 %RH，0—100，保留 1 位小数
+
+三个传感器字段都是可选的；没有对应传感器的设备可以继续只上报 `db`，缺省值为 `null`。
 
 成功返回 `201`：
 
@@ -179,6 +187,9 @@ Content-Type: application/json
     "time": "2026-12-05T10:30:00+08:00",
     "db": 62.3,
     "period": "课间",
+    "pressure": 1013.2,
+    "temperature": 25.6,
+    "humidity": 60.2,
     "created_at": "2026-12-05T10:30:02+08:00"
   }
 }
@@ -243,7 +254,7 @@ GET /api/export.csv?point_id=P01&from=2026-12-05%2008:00:00
 表头与 README 一致：
 
 ```csv
-point_id,location,time,db,period
+point_id,location,time,db,period,pressure,temperature,humidity
 ```
 
 文件带 UTF-8 BOM，Excel 打开中文不乱码。

@@ -16,11 +16,15 @@ router.get('/', async (req, res, next) => {
               l.measured_at as last_time,
               l.db as last_db,
               l.period as last_period,
+              l.pressure as last_pressure,
+              l.temperature as last_temperature,
+              l.humidity as last_humidity,
               (l.created_at is not null
                 and l.created_at >= now() - make_interval(mins => $1)) as online
        from points p
        left join lateral (
-         select r.measured_at, r.db, r.period, r.created_at
+         select r.measured_at, r.db, r.period,
+                r.pressure, r.temperature, r.humidity, r.created_at
          from readings r
          where r.point_id = p.point_id
          order by r.measured_at desc, r.id desc
