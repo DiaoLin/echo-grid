@@ -8,7 +8,8 @@ import { serializeFilters, serializeReading } from '../lib/serialize.js';
 const router = Router();
 
 const READING_COLUMNS =
-  'r.id, r.point_id, r.location, r.measured_at, r.db, r.period, r.created_at';
+  'r.id, r.point_id, r.location, r.measured_at, r.db, r.period, '
+  + 'r.pressure, r.temperature, r.humidity, r.created_at';
 
 async function insertReadings(readings) {
   return withTransaction(async (client) => {
@@ -24,15 +25,20 @@ async function insertReadings(readings) {
       );
 
       const { rows } = await client.query(
-        `insert into readings (point_id, location, measured_at, db, period)
-         values ($1, $2, $3, $4, $5)
-         returning id, point_id, location, measured_at, db, period, created_at`,
+        `insert into readings
+           (point_id, location, measured_at, db, period, pressure, temperature, humidity)
+         values ($1, $2, $3, $4, $5, $6, $7, $8)
+         returning id, point_id, location, measured_at, db, period,
+                   pressure, temperature, humidity, created_at`,
         [
           reading.point_id,
           reading.location,
           reading.measured_at,
           reading.db,
           reading.period,
+          reading.pressure,
+          reading.temperature,
+          reading.humidity,
         ],
       );
 

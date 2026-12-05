@@ -7,7 +7,16 @@ export function csvEscape(value) {
 }
 
 export function toCsv(rows) {
-  const header = ['point_id', 'location', 'time', 'db', 'period'];
+  const header = [
+    'point_id',
+    'location',
+    'time',
+    'db',
+    'period',
+    'pressure',
+    'temperature',
+    'humidity',
+  ];
   const lines = [header.join(',')];
 
   for (const row of rows) {
