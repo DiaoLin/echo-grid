@@ -5,6 +5,7 @@ import readings from './readings.js';
 import points from './points.js';
 import stats from './stats.js';
 import exportCsv from './export.js';
+import tts from './tts.js';
 
 const router = Router();
 
@@ -21,6 +22,7 @@ router.get('/', (req, res) => {
       listPoints: 'GET /api/points',
       stats: 'GET /api/stats?point_id=&period=&from=&to=',
       exportCsv: 'GET /api/export.csv?point_id=&period=&from=&to=',
+      tts: 'POST /api/tts（兼容 POST /v1/audio/speech）',
     },
     periods: ['课间', '午休', '放学'],
     timezone: `UTC${config.tzOffsetMinutes >= 0 ? '+' : '-'}${String(
@@ -51,6 +53,7 @@ router.use('/readings', readings);
 router.use('/points', points);
 router.use('/stats', stats);
 router.use('/export.csv', exportCsv);
+router.use('/tts', tts);
 
 // /api 下未匹配的路径统一返回 JSON 404
 router.use((req, res) => {
