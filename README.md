@@ -139,7 +139,7 @@ CSV 表头建议：`point_id,location,time,db,period`
 2. 按接线图连接 INMP441（I2S：SCK / WS / SD / VCC / GND）。
 3. 编译并刷入固件
 4. 浏览器访问 ESP32 的 IP 地址，应能看到 JSON 或简易页面。
-5. 按 `web/README.md` 启动后端（Node.js + PostgreSQL），浏览器访问 `http://localhost:3000`，确认能读取并显示数据；前端文件放在 `web/public`。
+5. 按 `web/README.md` 启动后端（Node.js + PostgreSQL），浏览器访问 `http://localhost:3000`，确认能读取并显示数据；前端文件放在 `web/public`。首次启动会自动创建数据库和表（数据库账号需有 `CREATEDB` 权限），详见 `web/README.md`。
 
 当前用手机 APP 验证方法，后续 ESP32 自动采集
 
