@@ -3,9 +3,9 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>一只会飞的旺旺 - 让文字开口说话的神器</title>
-    <meta name="description" content="声音魔法师，一键将文字转换为自然流畅的语音，支持20+种中文声音，免费在线使用，让你的内容更生动有趣！">
-    <meta name="keywords" content="文字转语音,AI语音合成,在线TTS,语音生成器,免费语音工具,ESP32 PCM">
+    <title>EchoGrid 语音合成 - 让文字开口说话</title>
+    <meta name="description" content="EchoGrid 语音合成工具，支持多种中文声音、MP3 / PCM / WAV 输出，适合网页播放和 ESP32 I2S。">
+    <meta name="keywords" content="文字转语音,语音合成,TTS,ESP32,PCM,EchoGrid">
     <style>
         :root {
             --primary-color: #2563eb;
@@ -245,7 +245,7 @@
             font-weight: 500;
         }
 
-        .wechat-promotion {
+        .usage-tips {
             margin-top: 40px;
             background: var(--surface-color);
             border-radius: var(--radius-xl);
@@ -254,82 +254,51 @@
             overflow: hidden;
         }
 
-        .promotion-header {
+        .usage-tips-header {
             background: #f1f5f9;
             padding: 20px 30px;
             border-bottom: 1px solid var(--border-color);
         }
 
-        .promotion-title {
+        .usage-tips-title {
             font-size: 1.25rem;
             font-weight: 700;
             color: var(--text-primary);
             margin-bottom: 8px;
         }
 
-        .promotion-subtitle {
+        .usage-tips-subtitle {
             color: var(--text-secondary);
             font-size: 0.875rem;
         }
 
-        .promotion-content {
-            padding: 30px;
-            display: grid;
-            grid-template-columns: auto 1fr;
-            gap: 24px;
-            align-items: center;
+        .usage-tips-content {
+            padding: 24px 30px;
         }
 
-        .qr-code {
-            width: 120px;
-            height: 120px;
-            border: 2px solid var(--border-color);
-            border-radius: var(--radius-lg);
-            overflow: hidden;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-        }
-
-        .qr-code img {
-            width: 100%;
-            height: 100%;
-            object-fit: cover;
-        }
-
-        .promotion-info h3 {
-            font-size: 1.125rem;
-            font-weight: 600;
-            color: var(--text-primary);
-            margin-bottom: 12px;
-        }
-
-        .promotion-info p {
-            color: var(--text-secondary);
-            margin-bottom: 16px;
-            line-height: 1.6;
-        }
-
-        .benefits-list {
+        .usage-tips-list {
             list-style: none;
             padding: 0;
             margin: 0;
+            display: grid;
+            gap: 10px;
         }
 
-        .benefits-list li {
+        .usage-tips-list li {
             display: flex;
-            align-items: center;
-            gap: 8px;
+            align-items: flex-start;
+            gap: 10px;
             color: var(--text-secondary);
-            font-size: 0.875rem;
-            margin-bottom: 8px;
+            font-size: 0.9rem;
+            line-height: 1.6;
         }
 
-        .benefits-list li:before {
+        .usage-tips-list li::before {
             content: "✓";
             color: var(--success-color);
             font-weight: bold;
             font-size: 1rem;
+            line-height: 1.4;
         }
 
         .pcm-info {
@@ -347,15 +316,6 @@
         @keyframes spin {
             0% { transform: rotate(0deg); }
             100% { transform: rotate(360deg); }
-        }
-
-        @keyframes fadeIn {
-            from { opacity: 0; transform: translateY(10px); }
-            to { opacity: 1; transform: translateY(0); }
-        }
-
-        .fade-in {
-            animation: fadeIn 0.3s ease-out;
         }
 
         /* 文件上传相关样式 */
@@ -506,14 +466,8 @@
                 gap: 16px;
             }
 
-            .promotion-content {
-                grid-template-columns: 1fr;
-                text-align: center;
-                gap: 20px;
-            }
-
-            .qr-code {
-                margin: 0 auto;
+            .usage-tips-content {
+                padding: 20px;
             }
         }
     </style>
@@ -521,8 +475,8 @@
 <body>
     <div class="container">
         <div class="header">
-            <h1>声音魔法师</h1>
-            <p class="subtitle">让文字开口说话的神器</p>
+            <h1>EchoGrid 语音合成</h1>
+            <p class="subtitle">让文字开口说话</p>
             <div class="features">
                 <div class="feature-item">
                     <span class="feature-icon">✨</span>
@@ -703,26 +657,19 @@
             </div>
         </div>
 
-        <!-- 公众号推广组件 -->
-        <div class="wechat-promotion" id="wechatPromotion" style="display: none;">
-            <div class="promotion-header">
-                <h2 class="promotion-title">🎉 生成成功！喜欢这个工具吗？</h2>
-                <p class="promotion-subtitle">关注我们获取更多AI工具和技术分享</p>
+        <!-- 通用使用提示 -->
+        <div class="usage-tips">
+            <div class="usage-tips-header">
+                <h2 class="usage-tips-title">使用提示</h2>
+                <p class="usage-tips-subtitle">根据使用场景选择输出格式</p>
             </div>
-            <div class="promotion-content">
-                <div class="qr-code">
-                    <img src="https://img.996007.icu/file/img1/a48c4eac2f2a99909da5611c3885726.jpg" alt="微信公众号二维码" />
-                </div>
-                <div class="promotion-info">
-                    <h3>关注「一只会飞的旺旺」公众号</h3>
-                    <p>获取更多实用的AI工具、技术教程和独家资源分享</p>
-                    <ul class="benefits-list">
-                        <li>最新AI工具推荐和使用教程</li>
-                        <li>前沿技术解析和实战案例</li>
-                        <li>独家资源和工具源码分享</li>
-                        <li>技术问题答疑和交流社群</li>
-                    </ul>
-                </div>
+            <div class="usage-tips-content">
+                <ul class="usage-tips-list">
+                    <li>网页播放或普通下载：选择 MP3。</li>
+                    <li>ESP32 / I2S 播放：选择 PCM，默认 16000 Hz、16-bit 小端、单声道，无文件头。</li>
+                    <li>需要带标准音频头：选择 WAV，兼容常见播放器和音频库。</li>
+                    <li>长文本会自动分段合成；上传 txt 文件最大 500KB，文本最长 10000 字符。</li>
+                </ul>
             </div>
         </div>
     </div>
@@ -965,14 +912,6 @@
 
                 loading.style.display = 'none';
                 success.style.display = 'block';
-
-                // 显示公众号推广组件
-                setTimeout(() => {
-                    const wechatPromotion = document.getElementById('wechatPromotion');
-                    wechatPromotion.style.display = 'block';
-                    wechatPromotion.classList.add('fade-in');
-                }, 1000);
-
             } catch (err) {
                 loading.style.display = 'none';
                 error.style.display = 'block';

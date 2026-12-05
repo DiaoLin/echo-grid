@@ -394,3 +394,31 @@ git subtree push  --prefix=web <web-repo-url> main
 ## 数据与隐私
 
 数据库只保存测点编号、位置描述、采集时间、分贝值和时段，不保存音频，符合 README 中的隐私约定。
+
+## TTS 来源与许可证
+
+TTS 页面与接口参考并移植自 [ssrsss/ttsapi](https://github.com/ssrsss/ttsapi)（上游原始项目：[wangwangit/tts](https://github.com/wangwangit/tts)）。原项目采用 MIT License，许可证全文如下：
+
+```text
+MIT License
+
+Copyright (c) 2025 一只会飞的旺旺
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
