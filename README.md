@@ -12,12 +12,12 @@ web/
 │   ├── app.js               # Express 应用、静态托管
 │   ├── config.js            # 环境变量
 │   ├── db.js                # PostgreSQL 连接池 / 事务
-│   ├── routes/              # API 路由
+│   ├── routes/              # API 路由（含 TTS）
 │   ├── middleware/          # 鉴权、日志、错误处理
-│   └── lib/                 # 校验、时间、CSV、序列化
+│   └── lib/                 # 校验、时间、CSV、序列化、TTS
 ├── migrations/              # PostgreSQL 迁移 SQL
 ├── scripts/migrate.js       # 迁移执行器（bin）
-├── public/                  # 前端静态文件（暂时为空）
+├── public/                  # 前端静态文件（含 TTS 页面）
 ├── test/                    # node:test 单元测试
 ├── package.json
 └── .env.example
@@ -79,7 +79,7 @@ npm start       # 生产模式
 - API 说明：http://localhost:3000/api
 - 健康检查：http://localhost:3000/api/health
 
-> `web/public` 暂时为空，访问 `/` 会返回后端说明。放入 `index.html` 后，后端会自动托管前端页面。
+> 访问 `/` 会打开 `public/index.html` 的语音合成页面；API 本身在 `/api` 和 `/v1/audio/speech`。
 
 ## 作为 npm 包使用
 
@@ -133,7 +133,7 @@ npm pack --dry-run
 
 ## API
 
-所有响应均为 JSON（CSV 导出除外）。时间统一返回带时区的 ISO 8601 字符串，例如 `2026-12-05T10:30:00+08:00`。
+所有响应均为 JSON（CSV 导出和 TTS 音频除外）。时间统一返回带时区的 ISO 8601 字符串，例如 `2026-12-05T10:30:00+08:00`。
 
 ### 上报单条读数
 
@@ -237,6 +237,99 @@ point_id,location,time,db,period
 ```
 
 文件带 UTF-8 BOM，Excel 打开中文不乱码。
+
+### 文字转语音（TTS）
+
+TTS 接口同时挂载在两个路径，参数和返回完全一致：
+
+```http
+POST /api/tts
+POST /v1/audio/speech
+```
+
+`/v1/audio/speech` 兼容常见 OpenAI TTS 客户端；`/api/tts` 是项目内别名。TTS 不写入数据库。
+
+#### JSON 请求
+
+```http
+POST /api/tts
+Content-Type: application/json
+```
+
+```json
+{
+  "input": "欢迎使用 EchoGrid 语音合成。",
+  "voice": "zh-CN-XiaoxiaoNeural",
+  "speed": 1.0,
+  "pitch": 0,
+  "volume": 0,
+  "style": "general",
+  "format": "pcm",
+  "sample_rate": 16000
+}
+```
+
+| 字段 | 默认值 | 说明 |
+|---|---|---|
+| `input` | 必填 | 要合成的文本，最长 10000 字符 |
+| `voice` | `zh-CN-XiaoxiaoNeural` | Edge TTS 音色，如 `zh-CN-YunxiNeural` |
+| `speed` | `1.0` | 语速，0.5—2.0 |
+| `pitch` | `0` | 音调，-100—100 Hz |
+| `volume` | `0` | 音量比例，-1—1 |
+| `style` | `general` | `general` / `assistant` / `chat` / `customerservice` / `newscast` / `affectionate` / `calm` / `cheerful` / `gentle` / `lyrical` / `serious` |
+| `format` | `mp3` | `mp3`、`pcm` 或 `wav`；也可用 `response_format` |
+| `sample_rate` | MP3 为 24000，PCM/WAV 为 16000 | MP3 支持 16000 / 24000 / 48000；PCM/WAV 支持 8000 / 16000 / 24000 / 48000 |
+
+行尾写 `[500]` 可以插入 500 ms 停顿，例如 `第一段[500]`。
+
+#### 文件上传
+
+也可以上传 UTF-8 编码的 `.txt` 文件，最大 500KB：
+
+```http
+POST /api/tts
+Content-Type: multipart/form-data
+```
+
+表单字段：`file`（txt 文件），其余字段与 JSON 请求相同。
+
+#### 返回格式
+
+| `format` | Content-Type | 说明 |
+|---|---|---|
+| `mp3` | `audio/mpeg` | 24kHz 单声道 MP3，适合网页 `<audio>` 播放 |
+| `pcm` | `audio/L16; rate=<采样率>; channels=1` | 16-bit 小端、单声道、无文件头，适合 ESP32 I2S 直接播放 |
+| `wav` | `audio/wav` | 16-bit 单声道 WAV，带标准 RIFF 头 |
+
+响应还会带上这些头，方便 ESP32 判断音频参数：
+
+```text
+X-Audio-Format: pcm
+X-Audio-Sample-Rate: 16000
+X-Audio-Channels: 1
+X-Audio-Encoding: pcm_s16le
+X-Audio-Bits-Per-Sample: 16
+```
+
+#### ESP32 示例
+
+```cpp
+HTTPClient http;
+http.begin("http://<服务器IP>:3000/v1/audio/speech");
+http.addHeader("Content-Type", "application/json");
+
+String body = R"({
+  "input": "你好，欢迎来到 EchoGrid。",
+  "voice": "zh-CN-XiaoxiaoNeural",
+  "format": "pcm",
+  "sample_rate": 16000
+})";
+
+int status = http.POST(body);
+// 读取 http.getStream()，按 16-bit 小端单声道 PCM 写入 I2S
+```
+
+`format=pcm` 返回的是裸 PCM，没有 WAV 头。ESP32 端只需要按 `sample_rate` 初始化 I2S，然后连续读取字节流即可。
 
 ### 健康检查
 

@@ -4,6 +4,7 @@ import cors from 'cors';
 import express from 'express';
 import { config, publicDir } from './config.js';
 import apiRouter from './routes/index.js';
+import ttsRouter from './routes/tts.js';
 import { errorHandler } from './middleware/error.js';
 import { requestLogger } from './middleware/logger.js';
 
@@ -18,6 +19,9 @@ export function createApp() {
   }));
   app.use(express.json({ limit: '1mb' }));
   app.use(requestLogger);
+
+  // OpenAI 兼容路径，方便 ESP32 / 第三方客户端直接调用
+  app.use('/v1/audio/speech', ttsRouter);
 
   app.use('/api', apiRouter);
 
