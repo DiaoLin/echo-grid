@@ -65,6 +65,7 @@ INMP441 麦克风
 - **后端**：Node.js + Express（`web/`，标准 npm 包，作为独立子树维护）
 - **数据库**：PostgreSQL（测点、分贝读数、时段）
 - **前端**：HTML + CSS + JavaScript
+- **语音合成**：Edge TTS 代理，支持 MP3 / PCM / WAV（ESP32）
 - **图表**：Chart.js
 - **热力图**：校园平面图底图 + SVG/Canvas 彩色圆点，按距离加权简易插值
 - **数据格式**：JSON，可导出 CSV
@@ -82,7 +83,7 @@ echo-grid/
 ├── web/                      # 网页看板 + Node.js 后端（独立子树）
 │   ├── src/                  # 后端 API（Express + PostgreSQL）
 │   ├── migrations/           # 数据库表结构
-│   ├── public/               # 前端静态文件（暂时为空）
+│   ├── public/               # 前端静态文件（TTS 页面）
 │   │   ├── index.html
 │   │   ├── css/
 │   │   ├── js/
