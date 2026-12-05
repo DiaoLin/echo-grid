@@ -115,7 +115,10 @@ ESP32 返回或上传的 JSON 建议统一为：
   "location": "教学楼A走廊",
   "time": "2026-12-05 10:30:00",
   "db": 62.3,
-  "period": "课间"
+  "period": "课间",
+  "pressure": 1013.2,
+  "temperature": 25.6,
+  "humidity": 60.2
 }
 ```
 
@@ -128,8 +131,13 @@ ESP32 返回或上传的 JSON 建议统一为：
 | time | string | 采集时间 |
 | db | number | 平均分贝值 |
 | period | string | 时段：课间 / 午休 / 放学 |
+| pressure | number | 可选，气压，单位 hPa，300—1100 |
+| temperature | number | 可选，温度，单位 °C，-40—85 |
+| humidity | number | 可选，相对湿度，单位 %RH，0—100 |
 
-CSV 表头建议：`point_id,location,time,db,period`
+`pressure`、`temperature`、`humidity` 都是可选字段，保留 1 位小数；没有对应传感器的旧设备可以继续只上报 `db`。
+
+CSV 表头：`point_id,location,time,db,period,pressure,temperature,humidity`
 
 ---
 
