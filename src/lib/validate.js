@@ -21,13 +21,18 @@ function normalizeText(value, field, { max, pattern } = {}) {
   return text;
 }
 
-function normalizeDb(value, field) {
-  const number = typeof value === 'string' && value.trim() !== '' ? Number(value) : value;
+function normalizeNumber(value, field, { min, max, optional = false } = {}) {
+  if (value === undefined || value === null || (typeof value === 'string' && value.trim() === '')) {
+    if (optional) return null;
+    throw new ValidationError(`${field} 不能为空`);
+  }
+
+  const number = typeof value === 'string' ? Number(value) : value;
   if (typeof number !== 'number' || !Number.isFinite(number)) {
     throw new ValidationError(`${field} 必须是数字`);
   }
-  if (number < 0 || number > 200) {
-    throw new ValidationError(`${field} 必须在 0—200 之间`);
+  if (number < min || number > max) {
+    throw new ValidationError(`${field} 必须在 ${min}—${max} 之间`);
   }
   return Math.round(number * 10) / 10;
 }
@@ -45,12 +50,28 @@ export function validateReading(input, index) {
     pattern: POINT_ID_PATTERN,
   });
   const location = normalizeText(input.location, `${prefix}location`, { max: 128 });
-  const db = normalizeDb(input.db, `${prefix}db`);
+  const db = normalizeNumber(input.db, `${prefix}db`, { min: 0, max: 200 });
   const measuredAt = parseMeasuredAt(input.time, `${prefix}time`);
 
   const period = input.period === undefined || input.period === null || input.period === ''
     ? inferPeriod(measuredAt)
     : parsePeriod(input.period, `${prefix}period`);
+
+  const pressure = normalizeNumber(input.pressure, `${prefix}pressure`, {
+    min: 300,
+    max: 1100,
+    optional: true,
+  });
+  const temperature = normalizeNumber(input.temperature, `${prefix}temperature`, {
+    min: -40,
+    max: 85,
+    optional: true,
+  });
+  const humidity = normalizeNumber(input.humidity, `${prefix}humidity`, {
+    min: 0,
+    max: 100,
+    optional: true,
+  });
 
   return {
     point_id: pointId,
@@ -58,6 +79,9 @@ export function validateReading(input, index) {
     db,
     measured_at: measuredAt,
     period,
+    pressure,
+    temperature,
+    humidity,
   };
 }
 
