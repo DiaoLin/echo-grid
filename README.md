@@ -37,7 +37,9 @@ web/
 
 ### 1. 准备外部 PostgreSQL
 
-本项目不自带数据库，也不提供默认连接配置。请准备一个可访问的 PostgreSQL 14+ 数据库，并确保迁移账号有建表权限。
+本项目不自带数据库，也不提供默认连接配置。请准备一个可访问的 PostgreSQL 14+ 服务，并确保连接账号有建表权限。
+
+启动或执行迁移时会自动检查目标数据库：如果连接串中的数据库不存在，会尝试连接 `postgres` / `template1` 自动创建；数据库就绪后会自动创建 `schema_migrations` 和业务表。账号没有 `CREATEDB` 权限时，请先由管理员手动创建数据库。
 
 ### 2. 配置环境变量
 
@@ -59,12 +61,14 @@ DATABASE_URL=postgres://<user>:<password>@<host>:5432/<database>
 
 也可以改用标准 `PGHOST` / `PGPORT` / `PGDATABASE` / `PGUSER` / `PGPASSWORD`。未配置时服务会拒绝启动。
 
-### 3. 安装依赖并迁移
+### 3. 安装依赖并初始化数据库
 
 ```bash
 npm install
-npm run db:migrate
+npm run db:migrate   # 可选；npm start / npm run dev 启动时也会自动执行
 ```
+
+`npm run db:migrate` 和启动流程都会自动建库（如果不存在）并执行未应用的迁移。
 
 ### 4. 启动
 
@@ -80,6 +84,12 @@ npm start       # 生产模式
 - 健康检查：http://localhost:3000/api/health
 
 > 访问 `/` 会打开 `public/index.html` 的语音合成页面；API 本身在 `/api` 和 `/v1/audio/speech`。
+
+### 数据库自动创建失败
+
+- `database "xxx" does not exist`：程序会尝试自动创建；若仍失败，通常是账号缺少 `CREATEDB` 权限。用管理员账号执行 `CREATE DATABASE xxx;`，或把 `DATABASE_URL` 指向已有数据库。
+- `password authentication failed`：检查用户名、密码和 `DATABASE_URL` 是否正确。
+- SSL 相关错误：平台要求 SSL 时设置 `PGSSL=true`；也可以直接在连接串中使用平台提供的 `sslmode` 参数。
 
 ## 作为 npm 包使用
 
@@ -121,7 +131,7 @@ npm pack --dry-run
 | 变量 | 默认值 | 说明 |
 |---|---|---|
 | `PORT` | `3000` | 服务监听端口，直接读取 `process.env.PORT` |
-| `DATABASE_URL` | 无（必须配置） | 外部 PostgreSQL 连接串；也可使用标准 `PGHOST` / `PGPORT` / `PGDATABASE` / `PGUSER` / `PGPASSWORD` |
+| `DATABASE_URL` | 无（必须配置） | 外部 PostgreSQL 连接串；目标库不存在时启动会自动创建；也可使用标准 `PGHOST` / `PGPORT` / `PGDATABASE` / `PGUSER` / `PGPASSWORD` |
 | `PGSSL` | `false` | 是否启用数据库 SSL |
 | `INGEST_TOKEN` | 空 | 设置后，写接口需要 `Authorization: Bearer <token>` 或 `X-API-Key: <token>` |
 | `CORS_ORIGIN` | `*` | 允许跨域的来源，多个用逗号分隔 |
