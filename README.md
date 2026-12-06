@@ -83,8 +83,10 @@ echo-grid/
 ├── web/                      # 网页看板 + Node.js 后端（独立子树）
 │   ├── src/                  # 后端 API（Express + PostgreSQL）
 │   ├── migrations/           # 数据库表结构
-│   ├── public/               # 前端静态文件（TTS 页面）
-│   │   ├── index.html
+│   ├── public/               # 前端静态文件（数据看板 / 蓝牙配网 / TTS）
+│   │   ├── index.html        # 数据看板
+│   │   ├── provision.html    # 蓝牙配网
+│   │   └── tts.html          # 语音合成
 │   │   ├── css/
 │   │   ├── js/
 │   │   │   ├── chart.js
