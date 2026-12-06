@@ -1,0 +1,487 @@
+﻿<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>EchoGrid 蓝牙配网</title>
+    <meta name="description" content="通过浏览器蓝牙为 EchoGrid 设备配置 WiFi、主机名和 MAC 标识。">
+    <style>
+        :root {
+            --primary-color: #2563eb;
+            --primary-hover: #1d4ed8;
+            --secondary-color: #64748b;
+            --success-color: #059669;
+            --warning-color: #d97706;
+            --error-color: #dc2626;
+            --background-color: #f8fafc;
+            --surface-color: #ffffff;
+            --text-primary: #0f172a;
+            --text-secondary: #475569;
+            --border-color: #e2e8f0;
+            --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+            --shadow-md: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);
+            --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);
+            --radius-sm: 6px;
+            --radius-md: 8px;
+            --radius-lg: 12px;
+            --radius-xl: 16px;
+        }
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+            background: var(--background-color);
+            color: var(--text-primary);
+            line-height: 1.6;
+            min-height: 100vh;
+        }
+        .container { max-width: 1100px; margin: 0 auto; padding: 20px; }
+        .top-nav {
+            display: flex; align-items: center; justify-content: space-between; gap: 16px;
+            margin-bottom: 20px; padding: 14px 18px; background: rgba(255,255,255,0.92);
+            border: 1px solid var(--border-color); border-radius: 16px; box-shadow: var(--shadow-sm);
+        }
+        .brand { font-size: 1.1rem; font-weight: 800; color: var(--text-primary); text-decoration: none; letter-spacing: -0.02em; }
+        .nav-links { display: flex; gap: 8px; flex-wrap: wrap; }
+        .nav-link { padding: 10px 14px; border-radius: 10px; color: var(--text-secondary); text-decoration: none; font-size: 0.9rem; font-weight: 600; }
+        .nav-link:hover { background: #eff6ff; color: var(--primary-color); }
+        .nav-link.active { background: #dbeafe; color: var(--primary-color); }
+        .hero {
+            background: linear-gradient(135deg, #eff6ff 0%, #ffffff 60%);
+            border: 1px solid var(--border-color); border-radius: 24px; padding: 32px;
+            box-shadow: var(--shadow-lg); margin-bottom: 24px;
+        }
+        .hero h1 { font-size: 2rem; margin-bottom: 8px; letter-spacing: -0.02em; }
+        .hero p { color: var(--text-secondary); max-width: 760px; }
+        .grid { display: grid; grid-template-columns: 1.1fr 0.9fr; gap: 24px; }
+        .card {
+            background: var(--surface-color); border: 1px solid var(--border-color);
+            border-radius: 20px; box-shadow: var(--shadow-md); overflow: hidden;
+        }
+        .card-header { padding: 20px 24px; border-bottom: 1px solid var(--border-color); background: #f8fafc; }
+        .card-title { font-size: 1.1rem; font-weight: 700; margin-bottom: 4px; }
+        .card-subtitle { color: var(--text-secondary); font-size: 0.9rem; }
+        .card-body { padding: 24px; }
+        .status-row { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 20px; }
+        .pill {
+            display: inline-flex; align-items: center; gap: 8px; padding: 8px 12px;
+            border-radius: 999px; font-size: 0.85rem; font-weight: 600; background: #f1f5f9; color: var(--text-secondary);
+        }
+        .pill .dot { width: 8px; height: 8px; border-radius: 50%; background: #94a3b8; }
+        .pill.ok { background: #ecfdf5; color: #065f46; }
+        .pill.ok .dot { background: #10b981; }
+        .pill.warn { background: #fffbeb; color: #92400e; }
+        .pill.warn .dot { background: #f59e0b; }
+        .pill.bad { background: #fef2f2; color: #991b1b; }
+        .pill.bad .dot { background: #ef4444; }
+        .actions { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 20px; }
+        .btn {
+            padding: 12px 18px; border: none; border-radius: 10px; font-size: 0.95rem; font-weight: 600;
+            cursor: pointer; transition: all 0.2s ease; display: inline-flex; align-items: center; gap: 8px;
+        }
+        .btn-primary { background: var(--primary-color); color: white; }
+        .btn-primary:hover:not(:disabled) { background: var(--primary-hover); transform: translateY(-1px); }
+        .btn-secondary { background: #f1f5f9; color: var(--text-primary); border: 1px solid var(--border-color); }
+        .btn-secondary:hover:not(:disabled) { background: #e2e8f0; }
+        .btn:disabled { opacity: 0.6; cursor: not-allowed; transform: none; }
+        .form-group { margin-bottom: 18px; }
+        .form-label { display: block; font-weight: 600; margin-bottom: 8px; font-size: 0.92rem; }
+        .form-input {
+            width: 100%; padding: 14px 16px; border: 2px solid var(--border-color); border-radius: 10px;
+            font-size: 0.95rem; font-family: inherit; background: white;
+        }
+        .form-input:focus { outline: none; border-color: var(--primary-color); box-shadow: 0 0 0 3px rgb(37 99 235 / 0.1); }
+        .form-help { margin-top: 6px; color: var(--text-secondary); font-size: 0.82rem; }
+        .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+        .notice {
+            padding: 14px 16px; border-radius: 12px; font-size: 0.9rem; margin-bottom: 18px;
+            border: 1px solid #bfdbfe; background: #eff6ff; color: #1e40af;
+        }
+        .notice.warn { border-color: #fde68a; background: #fffbeb; color: #92400e; }
+        .notice.error { border-color: #fecaca; background: #fef2f2; color: #991b1b; }
+        .notice.success { border-color: #a7f3d0; background: #ecfdf5; color: #065f46; }
+        .log {
+            background: #0f172a; color: #e2e8f0; border-radius: 14px; padding: 16px;
+            min-height: 320px; max-height: 520px; overflow: auto; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            font-size: 0.83rem; line-height: 1.7;
+        }
+        .log-entry { margin-bottom: 10px; border-bottom: 1px dashed rgba(148,163,184,0.25); padding-bottom: 10px; }
+        .log-entry:last-child { margin-bottom: 0; border-bottom: none; padding-bottom: 0; }
+        .log-time { color: #94a3b8; margin-right: 8px; }
+        .log-ok { color: #86efac; }
+        .log-warn { color: #fde68a; }
+        .log-err { color: #fca5a5; }
+        .log-info { color: #93c5fd; }
+        .kv { display: grid; grid-template-columns: 140px 1fr; gap: 8px 12px; font-size: 0.9rem; }
+        .kv .k { color: var(--text-secondary); }
+        .kv .v { color: var(--text-primary); font-weight: 500; word-break: break-word; }
+        .divider { height: 1px; background: var(--border-color); margin: 20px 0; }
+        @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+        @media (max-width: 640px) { .form-row { grid-template-columns: 1fr; } .container { padding: 16px; } .hero { padding: 24px; } .hero h1 { font-size: 1.7rem; } }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <nav class="top-nav">
+            <a class="brand" href="/">EchoGrid</a>
+            <div class="nav-links">
+                <a class="nav-link" href="/">数据看板</a>
+                <a class="nav-link active" href="/provision.html">蓝牙配网</a>
+                <a class="nav-link" href="/tts.html">语音合成</a>
+            </div>
+        </nav>
+
+        <section class="hero">
+            <h1>蓝牙配网</h1>
+            <p>在支持 Web Bluetooth 的浏览器中连接 EchoGrid 设备，为它写入 WiFi、主机名和 MAC 标识。设备会通过 Notify 返回配网状态，成功后自动重启。</p>
+        </section>
+
+        <div id="supportNotice" class="notice"></div>
+
+        <div class="grid">
+            <section class="card">
+                <div class="card-header">
+                    <h2 class="card-title">设备连接与配网</h2>
+                    <p class="card-subtitle">先连接设备并开启通知，再写入配网信息。</p>
+                </div>
+                <div class="card-body">
+                    <div class="status-row">
+                        <span class="pill" id="connPill"><span class="dot"></span><span id="connText">未连接</span></span>
+                        <span class="pill" id="notifyPill"><span class="dot"></span><span id="notifyText">通知未开启</span></span>
+                        <span class="pill" id="busyPill"><span class="dot"></span><span id="busyText">空闲</span></span>
+                    </div>
+
+                    <div class="actions">
+                        <button class="btn btn-primary" id="connectBtn">扫描并连接设备</button>
+                        <button class="btn btn-secondary" id="disconnectBtn" disabled>断开连接</button>
+                    </div>
+
+                    <div class="kv">
+                        <div class="k">设备名称</div><div class="v" id="deviceName">-</div>
+                        <div class="k">设备 ID</div><div class="v" id="deviceId">-</div>
+                        <div class="k">Service</div><div class="v">6E400001-B5A3-F393-E0A9-E50E24DCCA9E</div>
+                        <div class="k">最近状态</div><div class="v" id="lastStatus">等待操作</div>
+                    </div>
+
+                    <div class="divider"></div>
+
+                    <form id="provisionForm">
+                        <div class="form-group">
+                            <label class="form-label" for="ssid">WiFi 名称（SSID）*</label>
+                            <input class="form-input" id="ssid" maxlength="32" required placeholder="例如：Campus-WiFi">
+                            <div class="form-help">必填，1-32 字节，不支持隐藏 SSID。</div>
+                        </div>
+
+                        <div class="form-group">
+                            <label class="form-label" for="pass">WiFi 密码 *</label>
+                            <input class="form-input" id="pass" type="password" maxlength="64" placeholder="开放网络可留空">
+                            <div class="form-help">0-64 字节。开放网络请留空，提交时会发送空字符串。</div>
+                        </div>
+
+                        <div class="form-row">
+                            <div class="form-group">
+                                <label class="form-label" for="hostname">主机名（可选）</label>
+                                <input class="form-input" id="hostname" maxlength="31" placeholder="例如：echogrid-P01">
+                                <div class="form-help">0-31 字节，用于局域网主机名。</div>
+                            </div>
+                            <div class="form-group">
+                                <label class="form-label" for="mac">MAC 标识（可选）</label>
+                                <input class="form-input" id="mac" maxlength="17" placeholder="AA:BB:CC:DD:EE:FF">
+                                <div class="form-help">格式必须为 XX:XX:XX:XX:XX:XX。</div>
+                            </div>
+                        </div>
+
+                        <div class="actions">
+                            <button class="btn btn-primary" type="submit" id="sendBtn" disabled>写入配网信息</button>
+                            <button class="btn btn-secondary" type="button" id="clearLogBtn">清空日志</button>
+                        </div>
+                    </form>
+                </div>
+            </section>
+
+            <section class="card">
+                <div class="card-header">
+                    <h2 class="card-title">配网日志</h2>
+                    <p class="card-subtitle">显示连接、通知和设备返回码。</p>
+                </div>
+                <div class="card-body">
+                    <div class="log" id="log"></div>
+                </div>
+            </section>
+        </div>
+    </div>
+
+    <script>
+        const SERVICE_UUID = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
+        const RX_UUID = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
+        const TX_UUID = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+        const MAC_RE = /^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/;
+
+        const CODES = {
+            0x00: { name: 'PROV_OK', text: '配网成功', type: 'ok' },
+            0x01: { name: 'PROV_ACCEPTED', text: '已接收，设备正在连接 WiFi（最长 15 秒）', type: 'warn' },
+            0x10: { name: 'PROV_ERR_INVALID_JSON', text: '格式错误：设备收到的不是合法 JSON', type: 'err' },
+            0x11: { name: 'PROV_ERR_MISSING_SSID', text: '字段缺失：缺少 ssid', type: 'err' },
+            0x12: { name: 'PROV_ERR_SSID_LEN', text: 'SSID 长度错误（1-32 字节）', type: 'err' },
+            0x13: { name: 'PROV_ERR_PASS_LEN', text: '密码长度错误（0-64 字节）', type: 'err' },
+            0x14: { name: 'PROV_ERR_HOST_LEN', text: '主机名过长（0-31 字节）', type: 'err' },
+            0x15: { name: 'PROV_ERR_MAC_FORMAT', text: 'MAC 格式错误，应为 AA:BB:CC:DD:EE:FF', type: 'err' },
+            0x18: { name: 'PROV_ERR_NVS_WRITE', text: '设备存储失败（NVS 写入异常）', type: 'err' },
+            0x20: { name: 'PROV_ERR_WIFI_TIMEOUT', text: 'WiFi 连接超时，请检查信号或路由器', type: 'err' },
+            0x21: { name: 'PROV_ERR_WIFI_AUTH', text: 'WiFi 认证失败，请检查密码', type: 'err' },
+            0x22: { name: 'PROV_ERR_WIFI_NO_AP', text: '找不到指定热点', type: 'err' },
+            0x30: { name: 'PROV_ERR_BUSY', text: '设备忙，上一条配网请求正在处理中', type: 'warn' }
+        };
+
+        let device = null;
+        let server = null;
+        let rxCharacteristic = null;
+        let txCharacteristic = null;
+        let busy = false;
+
+        const el = (id) => document.getElementById(id);
+
+        function setPill(id, text, state) {
+            const pill = el(id);
+            pill.className = 'pill' + (state ? ' ' + state : '');
+            pill.querySelector('span:last-child').textContent = text;
+        }
+
+        function setConnected(connected) {
+            setPill('connPill', connected ? '已连接' : '未连接', connected ? 'ok' : '');
+            el('disconnectBtn').disabled = !connected;
+            el('sendBtn').disabled = !connected || !txCharacteristic || busy;
+        }
+
+        function setNotify(enabled) {
+            setPill('notifyPill', enabled ? '通知已开启' : '通知未开启', enabled ? 'ok' : '');
+            el('sendBtn').disabled = !device || !enabled || busy;
+        }
+
+        function setBusy(value) {
+            busy = value;
+            setPill('busyPill', value ? '配网中' : '空闲', value ? 'warn' : '');
+            el('sendBtn').disabled = !device || !txCharacteristic || busy;
+            el('connectBtn').disabled = busy;
+        }
+
+        function log(message, type) {
+            const entry = document.createElement('div');
+            entry.className = 'log-entry';
+            const time = document.createElement('span');
+            time.className = 'log-time';
+            time.textContent = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+            const text = document.createElement('span');
+            text.className = type ? 'log-' + type : 'log-info';
+            text.textContent = message;
+            entry.append(time, text);
+            el('log').prepend(entry);
+        }
+
+        function setLastStatus(text) {
+            el('lastStatus').textContent = text;
+        }
+
+        function bytesToUtf8(bytes) {
+            return new TextDecoder('utf-8').decode(bytes);
+        }
+
+        function utf8Length(value) {
+            return new TextEncoder().encode(value).length;
+        }
+
+        function showSupportNotice() {
+            const notice = el('supportNotice');
+            if (!navigator.bluetooth) {
+                notice.className = 'notice error';
+                notice.textContent = '当前浏览器不支持 Web Bluetooth。请使用桌面版 Chrome / Edge，或 Android Chrome，并在 HTTPS 或 localhost 环境下打开。';
+                el('connectBtn').disabled = true;
+                return false;
+            }
+            notice.className = 'notice';
+            notice.textContent = '提示：点击“扫描并连接设备”后，浏览器会弹出蓝牙设备选择框。请选择名称以 EchoGrid- 开头的设备。配网期间请保持页面打开。';
+            return true;
+        }
+
+        function handleDisconnect() {
+            const name = device ? (device.name || '-') : '-';
+            log('设备已断开连接：' + name, 'warn');
+            setConnected(false);
+            setNotify(false);
+            setBusy(false);
+            rxCharacteristic = null;
+            txCharacteristic = null;
+            server = null;
+            setLastStatus('设备已断开');
+        }
+
+        function parseNotification(dataView) {
+            if (dataView.byteLength < 1) {
+                log('收到空通知', 'err');
+                return;
+            }
+            const code = dataView.getUint8(0);
+            const payloadBytes = new Uint8Array(dataView.buffer, dataView.byteOffset + 1, dataView.byteLength - 1);
+            const payload = bytesToUtf8(payloadBytes);
+            const info = CODES[code] || { name: 'UNKNOWN', text: '未知返回码', type: 'err' };
+
+            let message = '设备返回 0x' + code.toString(16).toUpperCase().padStart(2, '0') + ' ' + info.name + '：' + info.text;
+            if (payload) {
+                if (code === 0x00) {
+                    message += '，设备 IP：' + payload;
+                } else {
+                    message += '，附加信息：' + payload;
+                }
+            }
+
+            log(message, info.type);
+            setLastStatus(info.text + (payload ? (code === 0x00 ? '（IP: ' + payload + '）' : '（' + payload + '）') : ''));
+
+            if (code === 0x01) {
+                setBusy(true);
+            } else if (code === 0x00) {
+                setBusy(false);
+                log('配网成功。设备将在 3 秒后重启并断开蓝牙连接。', 'ok');
+            } else if (code === 0x30) {
+                // busy, keep current busy state but notify user
+                setBusy(true);
+            } else if ((code & 0xF0) === 0x10 || (code & 0xF0) === 0x20) {
+                setBusy(false);
+            }
+        }
+
+        async function connect() {
+            if (!showSupportNotice()) return;
+
+            try {
+                el('connectBtn').disabled = true;
+                log('正在打开蓝牙设备选择器…', 'info');
+
+                device = await navigator.bluetooth.requestDevice({
+                    filters: [{ namePrefix: 'EchoGrid-' }],
+                    optionalServices: [SERVICE_UUID]
+                });
+
+                device.addEventListener('gattserverdisconnected', handleDisconnect);
+                el('deviceName').textContent = device.name || '(未命名设备)';
+                el('deviceId').textContent = device.id || '-';
+                log('已选择设备：' + (device.name || device.id), 'info');
+
+                server = await device.gatt.connect();
+                setConnected(true);
+                log('GATT 已连接', 'ok');
+
+                const service = await server.getPrimaryService(SERVICE_UUID);
+                rxCharacteristic = await service.getCharacteristic(RX_UUID);
+                txCharacteristic = await service.getCharacteristic(TX_UUID);
+                log('已获取 RX/TX 特征', 'ok');
+
+                txCharacteristic.addEventListener('characteristicvaluechanged', (event) => {
+                    parseNotification(event.target.value);
+                });
+                await txCharacteristic.startNotifications();
+                setNotify(true);
+                log('TX Notify 已开启，可以写入配网信息', 'ok');
+                setLastStatus('已连接，等待配网');
+            } catch (err) {
+                console.error(err);
+                const message = err && err.name === 'NotFoundError'
+                    ? '已取消设备选择'
+                    : (err && err.message ? err.message : String(err));
+                log('连接失败：' + message, 'err');
+                setLastStatus('连接失败');
+                setConnected(false);
+                setNotify(false);
+                setBusy(false);
+            } finally {
+                el('connectBtn').disabled = busy;
+            }
+        }
+
+        async function disconnect() {
+            try {
+                if (device && device.gatt && device.gatt.connected) {
+                    device.gatt.disconnect();
+                    log('已主动断开连接', 'info');
+                }
+            } catch (err) {
+                log('断开连接失败：' + (err.message || err), 'err');
+            }
+        }
+
+        function validateForm() {
+            const ssid = el('ssid').value;
+            const pass = el('pass').value;
+            const hostname = el('hostname').value.trim();
+            const mac = el('mac').value.trim();
+
+            if (!ssid) throw new Error('SSID 不能为空');
+            if (utf8Length(ssid) < 1 || utf8Length(ssid) > 32) throw new Error('SSID 长度需为 1-32 字节');
+            if (utf8Length(pass) > 64) throw new Error('密码长度不能超过 64 字节');
+            if (hostname && utf8Length(hostname) > 31) throw new Error('主机名长度不能超过 31 字节');
+            if (mac && !MAC_RE.test(mac)) throw new Error('MAC 格式错误，应为 AA:BB:CC:DD:EE:FF');
+
+            const payload = { ssid, pass };
+            if (hostname) payload.hostname = hostname;
+            if (mac) payload.mac = mac.toUpperCase();
+            return payload;
+        }
+
+        async function sendProvision(event) {
+            event.preventDefault();
+
+            if (!device || !device.gatt || !device.gatt.connected || !rxCharacteristic) {
+                log('请先连接设备', 'err');
+                return;
+            }
+            if (!txCharacteristic) {
+                log('请先开启 TX Notify', 'err');
+                return;
+            }
+
+            let payload;
+            try {
+                payload = validateForm();
+            } catch (err) {
+                log('表单校验失败：' + err.message, 'err');
+                setLastStatus('表单校验失败');
+                return;
+            }
+
+            const json = JSON.stringify(payload);
+            const data = new TextEncoder().encode(json);
+
+            try {
+                el('sendBtn').disabled = true;
+                log('正在写入配网信息：' + JSON.stringify({ ...payload, pass: payload.pass ? '******' : '' }), 'info');
+
+                if (rxCharacteristic.writeValueWithoutResponse) {
+                    await rxCharacteristic.writeValueWithoutResponse(data);
+                } else {
+                    await rxCharacteristic.writeValue(data);
+                }
+
+                log('JSON 已写入 RX 特征（' + data.length + ' 字节），等待设备通知…', 'ok');
+                setLastStatus('已写入，等待设备响应');
+            } catch (err) {
+                console.error(err);
+                log('写入失败：' + (err.message || err), 'err');
+                setLastStatus('写入失败');
+                setBusy(false);
+            } finally {
+                el('sendBtn').disabled = !device || !device.gatt.connected || !txCharacteristic || busy;
+            }
+        }
+
+        el('connectBtn').addEventListener('click', connect);
+        el('disconnectBtn').addEventListener('click', disconnect);
+        el('provisionForm').addEventListener('submit', sendProvision);
+        el('clearLogBtn').addEventListener('click', () => { el('log').innerHTML = ''; log('日志已清空', 'info'); });
+
+        showSupportNotice();
+        setConnected(false);
+        setNotify(false);
+        setBusy(false);
+        log('页面已就绪', 'info');
+    </script>
+</body>
+</html>
