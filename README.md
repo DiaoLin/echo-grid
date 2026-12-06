@@ -17,7 +17,11 @@ web/
 │   └── lib/                 # 校验、时间、CSV、序列化、TTS
 ├── migrations/              # PostgreSQL 迁移 SQL
 ├── scripts/migrate.js       # 迁移执行器（bin）
-├── public/                  # 前端静态文件（含 TTS 页面）
+├── public/                  # 前端静态文件（数据看板 / 蓝牙配网 / TTS）
+│   ├── .gitkeep
+│   ├── index.html           # 数据看板
+│   ├── provision.html       # 蓝牙配网
+│   └── tts.html             # 语音合成
 ├── test/                    # node:test 单元测试
 ├── package.json
 └── .env.example
@@ -83,7 +87,7 @@ npm start       # 生产模式
 - API 说明：http://localhost:3000/api
 - 健康检查：http://localhost:3000/api/health
 
-> 访问 `/` 会打开 `public/index.html` 的语音合成页面；API 本身在 `/api` 和 `/v1/audio/speech`。
+> 访问 `/` 会打开 `public/index.html` 数据看板；蓝牙配网页面为 `/provision.html`，语音合成页面为 `/tts.html`。API 本身在 `/api` 和 `/v1/audio/speech`。
 
 ### 数据库自动创建失败
 
