@@ -12,38 +12,36 @@
 #include <math.h>
 #include <time.h>
 #include <ctype.h>
+#include <stdio.h>
 #include <esp_system.h>
+#include <esp_task_wdt.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <freertos/queue.h>
 #include <freertos/semphr.h>
+#include <atomic>
+
 // ============================================================================
-// SECTION 1 — 配置
+// CONFIG
 // ============================================================================
-#define API_BASE        "https://echogrid.cc.cd"
-#define INGEST_TOKEN    ""                    // 后端设了则填
+#define API_BASE          "https://echogrid.cc.cd"
+#define INGEST_TOKEN      ""
 
-#define POINT_ID        "P01"
-#define LOCATION        "教学楼A走廊"
+#define POINT_ID          "P01"
+#define LOCATION          "教学楼A走廊"
 
-#define MIC_I2S_PORT    I2S_NUM_0
-#define MIC_SCK_PIN     26
-#define MIC_WS_PIN      25
-#define MIC_SD_PIN      33                    // 原 22 让给 I2C SCL
-#define MIC_SAMPLE_RATE 32000
-#define MIC_FRAME       512
+#define MIC_I2S_PORT      I2S_NUM_0
+#define MIC_SCK_PIN       26
+#define MIC_WS_PIN        25
+#define MIC_SD_PIN        33
+#define MIC_SAMPLE_RATE   32000
+#define MIC_FRAME         512
 
-#define AMP_I2S_PORT    I2S_NUM_1
-#define AMP_BCLK_PIN    27
-#define AMP_LRC_PIN     14
-#define AMP_DIN_PIN     13
-#define AMP_SAMPLE_RATE 16000
+#define I2C_SDA_PIN       21
+#define I2C_SCL_PIN       22
 
-#define I2C_SDA_PIN     21
-#define I2C_SCL_PIN     22
-
-#define LEQ_DURATION    5.0f
-#define CALIB_OFFSET    120.0f
+#define LEQ_DURATION      5.0f
+#define CALIB_OFFSET      120.0f
 #define ENABLE_A_WEIGHTING 1
 
 #define ALARM_LEQ_DBA     65.0f
@@ -54,14 +52,14 @@
 #define UPLOAD_INTERVAL   5000
 #define MAX_CACHE_NUM     50
 #define QUEUE_DEPTH       8
-#define UPLOAD_TASK_STACK 16384
-#define ENABLE_DEVICE_SEQ 0
+#define UPLOAD_TASK_STACK 24576
+#define BATCH_SIZE        20
 
-#define TZ_OFFSET_SEC  (8 * 3600)
-#define TZ_SUFFIX      "+08:00"
+#define TZ_OFFSET_SEC     (8 * 3600)
+#define TZ_SUFFIX         "+08:00"
 
 // ============================================================================
-// SECTION 2 — 证书
+// ROOT CA
 // ============================================================================
 static const char ROOT_CA_PEM[] = R"(
 -----BEGIN CERTIFICATE-----
@@ -95,129 +93,155 @@ Qc123V5LTXDZW4CcsPBDyhy4v+c8hClAyw/IkJlfBqxB9D+/wvIMHgECZ4ptP6o=
 )";
 
 // ============================================================================
-// SECTION 3 — 全局状态
+// TYPES
 // ============================================================================
 struct ReadingItem {
-  char     point_id[16];
-  char     location[64];
-  char     time_iso[40];      // 可为空（离线时），由 backfillTime 补齐
-  uint32_t uptime_ms;         // 采集时刻的 millis()，用于离线补时间
-  float    db;
-  char     period[16];
-  uint32_t seq;               // 内部排序
+  char point_id[16];
+  char location[64];
+  char time_iso[40];
+  uint32_t uptime_ms;
+  float db;
+  char period[16];
+  uint32_t seq;
 };
 
-// DSP 状态
-static float energySum = 0.0f;
-static float sumT      = 0.0f;
-static volatile float lastLeq  = 0.0f;
-static volatile float lastLp   = -120.0f;
-static volatile bool  leqValid = false;
-static volatile bool  leqDirty = false;
+struct NetworkConfig {
+  char ssid[33];
+  char pass[65];
+  char hostname[32];
+  char mac[18];
+};
 
-// 温湿度（volatile，需要拷贝到局部再赋值给 ArduinoJson）
-static Adafruit_AHTX0  s_aht;
-static volatile float  g_tempC = NAN;
-static volatile float  g_humRH = NAN;
-static volatile bool   g_ahtOk = false;
+struct Biquad {
+  float b0 = 1.0f, b1 = 0.0f, b2 = 0.0f;
+  float a1 = 0.0f, a2 = 0.0f, z1 = 0.0f, z2 = 0.0f;
+  void reset() { z1 = z2 = 0.0f; }
+  inline float process(float x) {
+    float y = b0 * x + z1;
+    z1 = b1 * x - a1 * y + z2;
+    z2 = b2 * x - a2 * y;
+    return y;
+  }
+};
 
-// 队列 / 缓存
-static QueueHandle_t      uploadQueue  = NULL;
-static SemaphoreHandle_t  cacheMutex   = NULL;
-static SemaphoreHandle_t  g_i2cMutex   = NULL;
-static ReadingItem        cacheBuf[MAX_CACHE_NUM];
-static int                cacheHead = 0;
-static int                cacheCnt  = 0;
-static uint32_t           g_maxUploadSeq = 0;
-static ReadingItem        uploadBatchBuf[MAX_CACHE_NUM];
+// ============================================================================
+// GLOBALS
+// ============================================================================
+static QueueHandle_t uploadQueue = nullptr;
+static SemaphoreHandle_t cacheMutex = nullptr;
+static SemaphoreHandle_t i2cMutex = nullptr;
 
-// TLS（仅 uploadTask 用）
+static ReadingItem cacheBuf[MAX_CACHE_NUM];
+static ReadingItem uploadBatchBuf[BATCH_SIZE];
+static int cacheHead = 0;
+static int cacheCnt = 0;
+
+static uint32_t g_seq = 0;
+static uint32_t g_maxUploadSeq = 0;
+static uint32_t lastUploadTick = 0;
+
+static volatile float lastLeq = 0.0f;
+static volatile float lastLp = -120.0f;
+static volatile bool leqValid = false;
+static volatile bool leqDirty = false;
+
+static Adafruit_AHTX0 s_aht;
+static volatile float g_tempC = NAN;
+static volatile float g_humRH = NAN;
+static std::atomic<bool> g_ahtOk{false};
+
 static WiFiClientSecure g_tlsClient;
-static bool             g_tlsCaInjected = false;
+static bool g_tlsCaInjected = false;
 
-// BLE 配网 — 回调只置标志，主循环处理
 static NimBLECharacteristic* g_bleTx = nullptr;
 static volatile bool g_bleBusy = false;
 static volatile bool g_bleDone = false;
-static char     g_blePayload[512];
-static size_t   g_bleLen = 0;
+static char g_blePayload[512];
+static size_t g_bleLen = 0;
 static volatile bool g_blePending = false;
 
-// TTS 队列
-struct TtsJob { char text[128]; };
-static QueueHandle_t g_ttsQueue = NULL;
-
-static uint32_t g_seq = 0;
-static uint32_t lastUploadTick = 0;
-static bool     ntpLogPrinted  = false;
-
-WebServer server(80);
+static WebServer server(80);
 
 // ============================================================================
-// SECTION 4 — 工具
+// UTILITIES
 // ============================================================================
-static void copyToBuf(char* dst, size_t cap, const String& s)
-{
-  if (!cap) return;
-  size_t n = s.length();
-  if (n >= cap) { Serial.printf("[Buf] trunc %u->%u\n", (unsigned)n, (unsigned)(cap-1)); n = cap-1; }
-  memcpy(dst, s.c_str(), n); dst[n] = '\0';
-}
-
-// RFC 1982 序列号比较（处理 32bit 回绕）
 static inline bool seqNewer(uint32_t a, uint32_t b) {
   return (int32_t)(a - b) > 0;
 }
 
-static String getISO8601Time()
-{
-  static time_t lastSec = 0;
-  time_t now = time(nullptr);
-  if (lastSec && now + 2 < lastSec) {
-    Serial.printf("[NTP] back-jump %ld->%ld\n", (long)lastSec, (long)now);
-    return "";
-  }
-  if (now > lastSec) lastSec = now;
+static void copyToBuf(char* dst, size_t cap, const String& value) {
+  if (!cap) return;
+  size_t n = value.length();
+  if (n >= cap) n = cap - 1;
+  memcpy(dst, value.c_str(), n);
+  dst[n] = '\0';
+}
 
-  struct tm t;
-  localtime_r(&now, &t);
-  if (t.tm_year < (2020 - 1900)) {
-    if (!ntpLogPrinted) { Serial.println("[NTP] not ready"); ntpLogPrinted = true; }
-    return "";
-  }
-  ntpLogPrinted = false;
-  char buf[32];
-  strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%S" TZ_SUFFIX, &t);
+static String iso8601Time() {
+  time_t now = time(nullptr);
+  struct tm local;
+  if (!localtime_r(&now, &local) || local.tm_year < (2020 - 1900)) return "";
+
+  char buf[40];
+  strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%S" TZ_SUFFIX, &local);
   return String(buf);
 }
 
-// 用 uptime_ms 反推时间戳；NTP 未就绪返回 false
-static bool backfillTime(ReadingItem& item)
-{
+static bool backfillTime(ReadingItem& item) {
   if (item.time_iso[0] != '\0') return true;
 
   time_t now = time(nullptr);
-  struct tm t;
-  localtime_r(&now, &t);
-  if (t.tm_year < (2020 - 1900)) return false;
+  struct tm local;
+  if (!localtime_r(&now, &local) || local.tm_year < (2020 - 1900)) return false;
 
-  uint32_t elapsedMs = millis() - item.uptime_ms;   // 无符号减法，回绕安全
-  if (elapsedMs > 7UL * 24 * 3600 * 1000) return false;   // >7天视为异常
+  uint32_t elapsedMs = millis() - item.uptime_ms;
+  if (elapsedMs > 7UL * 24 * 3600 * 1000) return false;
 
-  time_t est = now - (time_t)(elapsedMs / 1000);
-  struct tm et;
-  localtime_r(&est, &et);
-  strftime(item.time_iso, sizeof(item.time_iso), "%Y-%m-%dT%H:%M:%S" TZ_SUFFIX, &et);
+  time_t estimated = now - (time_t)(elapsedMs / 1000);
+  struct tm measured;
+  if (!localtime_r(&estimated, &measured)) return false;
+
+  strftime(item.time_iso, sizeof(item.time_iso),
+           "%Y-%m-%dT%H:%M:%S" TZ_SUFFIX, &measured);
+  return item.time_iso[0] != '\0';
+}
+
+static bool resolvePeriod(const char* timeIso, char* out, size_t outSize) {
+  if (!timeIso || !out || !outSize) return false;
+
+  int hour = -1;
+  int minute = -1;
+  if (sscanf(timeIso, "%*4d-%*2d-%*2dT%d:%d", &hour, &minute) != 2) return false;
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return false;
+
+  int minutes = hour * 60 + minute;
+  const char* period;
+  if (minutes >= 12 * 60 && minutes < 14 * 60) period = "午休";
+  else if (minutes >= 17 * 60) period = "放学";
+  else period = "课间";
+
+  if (strlen(period) >= outSize) return false;
+  strcpy(out, period);
   return true;
 }
 
-static void wifiServiceTick()
-{
+static bool normalizeReading(ReadingItem& item) {
+  if (!isfinite(item.db) || item.db < 0.0f || item.db > 200.0f) return false;
+  item.db = roundf(item.db * 10.0f) / 10.0f;
+  if (item.period[0] == '\0') {
+    resolvePeriod(item.time_iso, item.period, sizeof(item.period));
+  }
+  return true;
+}
+
+static void wifiServiceTick() {
   static uint32_t reconnectTimer = 0;
   wl_status_t st = WiFi.status();
   if (st == WL_CONNECTED) return;
+
   if (!(st == WL_DISCONNECTED || st == WL_CONNECT_FAILED ||
         st == WL_NO_SSID_AVAIL || st == WL_CONNECTION_LOST)) return;
+
   if (millis() - reconnectTimer > 5000) {
     reconnectTimer = millis();
     Serial.printf("[WiFi] reconnect st=%d\n", st);
@@ -227,53 +251,53 @@ static void wifiServiceTick()
 }
 
 // ============================================================================
-// SECTION 5 — A 计权
+// A WEIGHTING
 // ============================================================================
-struct Biquad {
-  float b0, b1, b2, a1, a2, z1, z2;
-  void reset() { z1 = z2 = 0; }
-  inline float process(float x) {
-    float y = b0*x + z1;
-    z1 = b1*x - a1*y + z2;
-    z2 = b2*x - a2*y;
-    return y;
-  }
-};
-
 #if ENABLE_A_WEIGHTING
 static Biquad g_aW[3];
-static void designAWeighting(float fs)
-{
-  const float f1=20.598997f, f2=107.65265f, f3=737.86223f, f4=12194.217f;
-  const float K = 2.0f*fs, P = 2.0f*(float)M_PI;
-  float zp1=(K-P*f1)/(K+P*f1), zp2=(K-P*f2)/(K+P*f2);
-  float zp3=(K-P*f3)/(K+P*f3), zp4=(K-P*f4)/(K+P*f4);
+static void designAWeighting(float fs) {
+  const float f1 = 20.598997f, f2 = 107.65265f;
+  const float f3 = 737.86223f, f4 = 12194.217f;
+  const float K = 2.0f * fs;
+  const float P = 2.0f * (float)M_PI;
 
-  g_aW[0].b0=1; g_aW[0].b1=-2; g_aW[0].b2=1;
-  g_aW[0].a1=-2*zp4; g_aW[0].a2=zp4*zp4;
-  g_aW[1].b0=1; g_aW[1].b1=0; g_aW[1].b2=0;
-  g_aW[1].a1=-2*zp1; g_aW[1].a2=zp1*zp1;
-  g_aW[2].b0=1; g_aW[2].b1=0; g_aW[2].b2=0;
-  g_aW[2].a1=-(zp2+zp3); g_aW[2].a2=zp2*zp3;
+  float zp1 = (K - P * f1) / (K + P * f1);
+  float zp2 = (K - P * f2) / (K + P * f2);
+  float zp3 = (K - P * f3) / (K + P * f3);
+  float zp4 = (K - P * f4) / (K + P * f4);
 
-  float w = P*1000.0f/fs, cw=cosf(w), sw=sinf(w), c2=cosf(2*w), s2=sinf(2*w);
+  g_aW[0].b0 = 1; g_aW[0].b1 = -2; g_aW[0].b2 = 1;
+  g_aW[0].a1 = -2 * zp4; g_aW[0].a2 = zp4 * zp4;
+  g_aW[1].b0 = 1;
+  g_aW[1].a1 = -2 * zp1; g_aW[1].a2 = zp1 * zp1;
+  g_aW[2].b0 = 1;
+  g_aW[2].a1 = -(zp2 + zp3); g_aW[2].a2 = zp2 * zp3;
+
+  float w = P * 1000.0f / fs;
+  float cw = cosf(w), sw = sinf(w);
+  float c2 = cosf(2 * w), s2 = sinf(2 * w);
   float gain = 1.0f;
+
   for (int s = 0; s < 3; s++) {
-    float nr = g_aW[s].b0 + g_aW[s].b1*cw + g_aW[s].b2*c2;
-    float ni = -(g_aW[s].b1*sw + g_aW[s].b2*s2);
-    float dr = 1.0f + g_aW[s].a1*cw + g_aW[s].a2*c2;
-    float di = -(g_aW[s].a1*sw + g_aW[s].a2*s2);
-    gain *= sqrtf(nr*nr+ni*ni) / sqrtf(dr*dr+di*di);
+    float nr = g_aW[s].b0 + g_aW[s].b1 * cw + g_aW[s].b2 * c2;
+    float ni = -(g_aW[s].b1 * sw + g_aW[s].b2 * s2);
+    float dr = 1.0f + g_aW[s].a1 * cw + g_aW[s].a2 * c2;
+    float di = -(g_aW[s].a1 * sw + g_aW[s].a2 * s2);
+    gain *= sqrtf(nr * nr + ni * ni) / sqrtf(dr * dr + di * di);
   }
-  float n = 1.0f / gain;
-  g_aW[0].b0 *= n; g_aW[0].b1 *= n; g_aW[0].b2 *= n;
-  for (auto& b : g_aW) b.reset();
-  Serial.printf("[A-weight] fs=%d norm=%.4f\n", (int)fs, n);
+
+  float norm = 1.0f / gain;
+  g_aW[0].b0 *= norm;
+  g_aW[0].b1 *= norm;
+  g_aW[0].b2 *= norm;
+  for (Biquad& stage : g_aW) stage.reset();
+
+  Serial.printf("[A-weight] fs=%d norm=%.4f\n", (int)fs, norm);
 }
 #endif
 
 // ============================================================================
-// SECTION 6 — I2S 麦克风 + Leq + 报警
+// MICROPHONE AND DSP
 // ============================================================================
 static const i2s_config_t MIC_CFG = {
   .mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_RX),
@@ -282,447 +306,456 @@ static const i2s_config_t MIC_CFG = {
   .channel_format = I2S_CHANNEL_FMT_ONLY_LEFT,
   .communication_format = I2S_COMM_FORMAT_STAND_I2S,
   .intr_alloc_flags = ESP_INTR_FLAG_LEVEL1,
-  .dma_buf_count = 8, .dma_buf_len = 1024,
-  .use_apll = false, .tx_desc_auto_clear = false, .fixed_mclk = 0
+  .dma_buf_count = 8,
+  .dma_buf_len = 1024,
+  .use_apll = false,
+  .tx_desc_auto_clear = false,
+  .fixed_mclk = 0
 };
 
 static const i2s_pin_config_t MIC_PIN = {
   .mck_io_num = I2S_PIN_NO_CHANGE,
   .bck_io_num = MIC_SCK_PIN,
-  .ws_io_num  = MIC_WS_PIN,
+  .ws_io_num = MIC_WS_PIN,
   .data_out_num = I2S_PIN_NO_CHANGE,
-  .data_in_num  = MIC_SD_PIN
+  .data_in_num = MIC_SD_PIN
 };
 
-static void playTts(const char* text);   // forward
+static float energySum = 0.0f;
+static float sumT = 0.0f;
 
-static bool readInstantLp(float& outLp, uint32_t& outN)
-{
-  static int32_t sample[MIC_FRAME];
-  uint32_t br = 0;
-  esp_err_t r = i2s_read(MIC_I2S_PORT, sample, sizeof(sample), &br, pdMS_TO_TICKS(100));
-  if (r != ESP_OK || br == 0 || (br & 3)) return false;
+static bool readInstantLp(float& outLp, uint32_t& outN) {
+  static int32_t samples[MIC_FRAME];
+  uint32_t bytesRead = 0;
 
-  uint32_t n = br >> 2;
+  esp_err_t result = i2s_read(MIC_I2S_PORT, samples, sizeof(samples),
+                              &bytesRead, pdMS_TO_TICKS(100));
+  if (result != ESP_OK || bytesRead == 0 || (bytesRead & 3)) return false;
+
+  uint32_t n = bytesRead >> 2;
   outN = n;
   float sumSq = 0.0f;
+
   for (uint32_t i = 0; i < n; i++) {
-    float s = (float)(sample[i] >> 8) * (1.0f / 8388608.0f);
+    float sample = (float)(samples[i] >> 8) * (1.0f / 8388608.0f);
 #if ENABLE_A_WEIGHTING
-    s = g_aW[0].process(s);
-    s = g_aW[1].process(s);
-    s = g_aW[2].process(s);
+    sample = g_aW[0].process(sample);
+    sample = g_aW[1].process(sample);
+    sample = g_aW[2].process(sample);
 #endif
-    sumSq += s * s;
+    sumSq += sample * sample;
   }
+
   float rms = sqrtf(sumSq / (float)n);
   if (rms < 1e-6f) rms = 1e-6f;
+
   float lp = 20.0f * log10f(rms) + CALIB_OFFSET;
-  if (!isfinite(lp)) { Serial.println("[DSP] non-finite Lp"); return false; }
+  if (!isfinite(lp)) return false;
+
   outLp = lp;
   lastLp = lp;
   return true;
 }
 
-static void updateLeq()
-{
-  static int  overCnt = 0, underCnt = 0;
+static void updateLeq() {
+  static int overCount = 0;
+  static int underCount = 0;
   static bool alarmActive = false;
   static uint32_t lastAlarmMs = 0;
 
-  float lp; uint32_t n;
+  float lp;
+  uint32_t n;
   if (!readInstantLp(lp, n)) return;
 
-  float dT = (float)n / MIC_SAMPLE_RATE;
-  float E  = powf(10.0f, lp / 10.0f);
-  if (!isfinite(dT) || dT <= 0 || !isfinite(E)) return;
+  float dt = (float)n / MIC_SAMPLE_RATE;
+  float energy = powf(10.0f, lp / 10.0f);
+  if (!isfinite(dt) || dt <= 0.0f || !isfinite(energy)) return;
 
-  energySum += E * dT;
-  sumT      += dT;
+  energySum += energy * dt;
+  sumT += dt;
 
-  bool   gotWindow = false;
-  float  winLeq    = 0.0f;
+  bool gotWindow = false;
+  float windowLeq = 0.0f;
 
   while (sumT >= LEQ_DURATION) {
-    const float winT = LEQ_DURATION;
-    const float winE = energySum * (winT / sumT);
-    if (winE > 0 && isfinite(winE)) {
-      float leq = 10.0f * log10f(winE / winT);
+    float windowE = energySum * (LEQ_DURATION / sumT);
+    if (windowE > 0.0f && isfinite(windowE)) {
+      float leq = 10.0f * log10f(windowE / LEQ_DURATION);
       if (isfinite(leq)) {
-        lastLeq  = leq;
+        lastLeq = leq;
         leqValid = true;
         leqDirty = true;
         gotWindow = true;
-        winLeq   = leq;
+        windowLeq = leq;
       }
     }
-    energySum -= winE;
-    sumT      -= winT;
-    if (sumT < 1e-6f) { sumT = 0; energySum = 0; break; }
+
+    energySum -= windowE;
+    sumT -= LEQ_DURATION;
+    if (sumT < 1e-6f) {
+      sumT = 0.0f;
+      energySum = 0.0f;
+      break;
+    }
   }
 
-  // 报警判定：每帧只判一次（不放在 while 里避免多计）
-  if (gotWindow) {
-    if (winLeq > ALARM_LEQ_DBA) {
-      overCnt++; underCnt = 0;
-      if (!alarmActive && overCnt >= ALARM_CONFIRM_WIN &&
-          millis() - lastAlarmMs > ALARM_COOLDOWN_MS) {
-        alarmActive = true;
-        lastAlarmMs = millis();
-        playTts("当前噪声超标，请降低音量");
-      }
-    } else {
-      underCnt++; overCnt = 0;
-      if (alarmActive && underCnt >= ALARM_RECOVER_WIN) alarmActive = false;
+  if (!gotWindow) return;
+
+  if (windowLeq > ALARM_LEQ_DBA) {
+    overCount++;
+    underCount = 0;
+
+    if (!alarmActive &&
+        overCount >= ALARM_CONFIRM_WIN &&
+        millis() - lastAlarmMs > ALARM_COOLDOWN_MS) {
+      alarmActive = true;
+      lastAlarmMs = millis();
+      Serial.println("[Alarm] 当前噪声超标，请降低音量");
     }
+  } else {
+    underCount++;
+    overCount = 0;
+    if (alarmActive && underCount >= ALARM_RECOVER_WIN) alarmActive = false;
   }
 }
 
 // ============================================================================
-// SECTION 7 — NVS 网络配置（仅 4 字段）
+// NETWORK CONFIG
 // ============================================================================
-struct NetworkConfig {
-  char ssid[33];
-  char pass[65];
-  char hostname[32];
-  char mac[18];
-};
+static bool nvsLoadNet(NetworkConfig& config) {
+  Preferences preferences;
+  if (!preferences.begin("netcfg", true)) return false;
 
-static bool nvsLoadNet(NetworkConfig& c)
-{
-  Preferences p;
-  if (!p.begin("netcfg", true)) return false;
-  bool ok = p.isKey("ssid");
-  if (ok) {
-    memset(&c, 0, sizeof(c));
-    p.getString("ssid", c.ssid, sizeof(c.ssid));
-    p.getString("pass", c.pass, sizeof(c.pass));
-    p.getString("hostname", c.hostname, sizeof(c.hostname));
-    p.getString("mac", c.mac, sizeof(c.mac));
+  bool exists = preferences.isKey("ssid");
+  if (exists) {
+    memset(&config, 0, sizeof(config));
+    preferences.getString("ssid", config.ssid, sizeof(config.ssid));
+    preferences.getString("pass", config.pass, sizeof(config.pass));
+    preferences.getString("hostname", config.hostname, sizeof(config.hostname));
+    preferences.getString("mac", config.mac, sizeof(config.mac));
   }
-  p.end();
-  return ok && c.ssid[0];
+
+  preferences.end();
+  return exists && config.ssid[0] != '\0';
 }
 
-static bool nvsSaveNet(const NetworkConfig& c)
-{
-  Preferences p;
-  if (!p.begin("netcfg", false)) return false;
+static bool nvsSaveNet(const NetworkConfig& config) {
+  Preferences preferences;
+  if (!preferences.begin("netcfg", false)) return false;
+
   bool ok = true;
-  ok &= p.putString("ssid", c.ssid) > 0;
-  ok &= p.putString("pass", c.pass) > 0;
-  ok &= p.putString("hostname", c.hostname) > 0;
-  ok &= p.putString("mac", c.mac) > 0;
-  p.end();
+  ok &= preferences.putString("ssid", config.ssid) > 0;
+  ok &= preferences.putString("pass", config.pass) > 0;
+  ok &= preferences.putString("hostname", config.hostname) > 0;
+  ok &= preferences.putString("mac", config.mac) > 0;
+  preferences.end();
   return ok;
 }
 
 // ============================================================================
-// SECTION 8 — BLE 配网（回调不阻塞，主循环处理）
+// BLE PROVISIONING
 // ============================================================================
 enum ProvisionCode : uint8_t {
-  PROV_OK = 0x00, PROV_ACCEPTED = 0x01,
-  PROV_ERR_INVALID_JSON = 0x10, PROV_ERR_MISSING_SSID = 0x11,
-  PROV_ERR_SSID_LEN = 0x12, PROV_ERR_PASS_LEN = 0x13,
-  PROV_ERR_HOST_LEN = 0x14, PROV_ERR_MAC_FORMAT = 0x15,
-  PROV_ERR_NVS_WRITE = 0x18,
-  PROV_ERR_WIFI_TIMEOUT = 0x20, PROV_ERR_WIFI_AUTH = 0x21,
-  PROV_ERR_WIFI_NO_AP = 0x22,
-  PROV_ERR_BUSY = 0x30,
+  PROV_OK = 0x00,
+  PROV_ACCEPTED = 0x01,
+  PROV_INVALID_JSON = 0x10,
+  PROV_MISSING_SSID = 0x11,
+  PROV_SSID_LEN = 0x12,
+  PROV_PASS_LEN = 0x13,
+  PROV_HOST_LEN = 0x14,
+  PROV_MAC_FORMAT = 0x15,
+  PROV_NVS_WRITE = 0x18,
+  PROV_WIFI_TIMEOUT = 0x20,
+  PROV_WIFI_AUTH = 0x21,
+  PROV_WIFI_NO_AP = 0x22,
+  PROV_BUSY = 0x30
 };
 
-static void bleSend(ProvisionCode c, const char* msg = "")
-{
+static void bleSend(ProvisionCode code, const char* message = "") {
   if (!g_bleTx) return;
-  uint8_t b[128]; b[0] = (uint8_t)c;
-  size_t n = strlen(msg); if (n > 127) n = 127;
-  memcpy(b + 1, msg, n);
-  g_bleTx->setValue(b, 1 + n);
+
+  uint8_t data[128];
+  data[0] = (uint8_t)code;
+  size_t length = strnlen(message, 127);
+  memcpy(data + 1, message, length);
+  g_bleTx->setValue(data, 1 + length);
   g_bleTx->notify();
 }
 
-static bool validMac(const char* s)
-{
-  if (strlen(s) != 17) return false;
+static bool validMac(const char* mac) {
+  if (strlen(mac) != 17) return false;
   for (int i = 0; i < 17; i++) {
-    if (i % 3 == 2) { if (s[i] != ':') return false; }
-    else if (!isxdigit((unsigned char)s[i])) return false;
+    if (i % 3 == 2) {
+      if (mac[i] != ':') return false;
+    } else if (!isxdigit((unsigned char)mac[i])) {
+      return false;
+    }
   }
   return true;
 }
 
-// 只在 loopTask 栈上执行（provisioningRun 轮询时调用）
-static void handleBlePayload(const uint8_t* d, size_t n)
-{
-  if (g_bleBusy) { bleSend(PROV_ERR_BUSY); return; }
+static void handleBlePayload(const uint8_t* data, size_t length) {
+  if (g_bleBusy) {
+    bleSend(PROV_BUSY);
+    return;
+  }
   g_bleBusy = true;
 
-  StaticJsonDocument<512> doc;
-  if (deserializeJson(doc, d, n)) { bleSend(PROV_ERR_INVALID_JSON); goto done; }
-  if (!doc.containsKey("ssid"))    { bleSend(PROV_ERR_MISSING_SSID); goto done; }
-  {
-    const char* ssid = doc["ssid"] | "";
-    const char* pass = doc["pass"] | "";
-    const char* host = doc["hostname"] | "";
-    const char* mac  = doc["mac"] | "";
-    size_t sl = strlen(ssid), pl = strlen(pass), hl = strlen(host);
-    if (sl == 0 || sl > 32)       { bleSend(PROV_ERR_SSID_LEN); goto done; }
-    if (pl > 64)                  { bleSend(PROV_ERR_PASS_LEN); goto done; }
-    if (hl > 31)                  { bleSend(PROV_ERR_HOST_LEN); goto done; }
-    if (mac[0] && !validMac(mac)) { bleSend(PROV_ERR_MAC_FORMAT); goto done; }
-
-    NetworkConfig c = {};
-    strncpy(c.ssid, ssid, 32); strncpy(c.pass, pass, 64);
-    strncpy(c.hostname, host, 31); strncpy(c.mac, mac, 17);
-    if (!nvsSaveNet(c)) { bleSend(PROV_ERR_NVS_WRITE); goto done; }
-
-    bleSend(PROV_ACCEPTED, "connecting...");
-    WiFi.begin(c.ssid, c.pass);
-    uint32_t t0 = millis();
-    wl_status_t last = WL_IDLE_STATUS;
-    while (millis() - t0 < 15000) {
-      wl_status_t st = WiFi.status();
-      if (st == WL_CONNECTED) {
-        bleSend(PROV_OK, WiFi.localIP().toString().c_str());
-        g_bleDone = true; break;
-      }
-      last = st; delay(200);
-    }
-    if (!g_bleDone) {
-      if (last == WL_NO_SSID_AVAIL)       bleSend(PROV_ERR_WIFI_NO_AP);
-      else if (last == WL_CONNECT_FAILED) bleSend(PROV_ERR_WIFI_AUTH);
-      else                                bleSend(PROV_ERR_WIFI_TIMEOUT);
-    }
+  StaticJsonDocument<512> document;
+  if (deserializeJson(document, data, length)) {
+    bleSend(PROV_INVALID_JSON);
+    g_bleBusy = false;
+    return;
   }
-done:
+
+  if (!document.containsKey("ssid")) {
+    bleSend(PROV_MISSING_SSID);
+    g_bleBusy = false;
+    return;
+  }
+
+  const char* ssid = document["ssid"] | "";
+  const char* pass = document["pass"] | "";
+  const char* hostname = document["hostname"] | "";
+  const char* mac = document["mac"] | "";
+
+  if (!ssid[0] || strlen(ssid) > 32) {
+    bleSend(PROV_SSID_LEN);
+    g_bleBusy = false;
+    return;
+  }
+  if (strlen(pass) > 64) {
+    bleSend(PROV_PASS_LEN);
+    g_bleBusy = false;
+    return;
+  }
+  if (strlen(hostname) > 31) {
+    bleSend(PROV_HOST_LEN);
+    g_bleBusy = false;
+    return;
+  }
+  if (mac[0] && !validMac(mac)) {
+    bleSend(PROV_MAC_FORMAT);
+    g_bleBusy = false;
+    return;
+  }
+
+  NetworkConfig config = {};
+  strncpy(config.ssid, ssid, sizeof(config.ssid) - 1);
+  strncpy(config.pass, pass, sizeof(config.pass) - 1);
+  strncpy(config.hostname, hostname, sizeof(config.hostname) - 1);
+  strncpy(config.mac, mac, sizeof(config.mac) - 1);
+
+  if (!nvsSaveNet(config)) {
+    bleSend(PROV_NVS_WRITE);
+    g_bleBusy = false;
+    return;
+  }
+
+  bleSend(PROV_ACCEPTED, "connecting...");
+  WiFi.begin(config.ssid, config.pass);
+
+  uint32_t start = millis();
+  wl_status_t last = WL_IDLE_STATUS;
+
+  while (millis() - start < 15000) {
+    last = WiFi.status();
+    if (last == WL_CONNECTED) {
+      bleSend(PROV_OK, WiFi.localIP().toString().c_str());
+      g_bleDone = true;
+      g_bleBusy = false;
+      return;
+    }
+    esp_task_wdt_reset();
+    delay(200);
+  }
+
+  if (last == WL_NO_SSID_AVAIL) bleSend(PROV_WIFI_NO_AP);
+  else if (last == WL_CONNECT_FAILED) bleSend(PROV_WIFI_AUTH);
+  else bleSend(PROV_WIFI_TIMEOUT);
+
   g_bleBusy = false;
 }
 
-class BleRxCb : public NimBLECharacteristicCallbacks {
-  void onWrite(NimBLECharacteristic* c) override {
-    if (g_blePending) return;
-    std::string v = c->getValue();
-    if (v.size() > sizeof(g_blePayload)) return;
-    memcpy(g_blePayload, v.data(), v.size());
-    g_bleLen = v.size();
+class BleRxCallback : public NimBLECharacteristicCallbacks {
+  void onWrite(NimBLECharacteristic* characteristic) override {
+    if (g_bleBusy || g_blePending) {
+      bleSend(PROV_BUSY);
+      return;
+    }
+
+    std::string value = characteristic->getValue();
+    if (value.size() >= sizeof(g_blePayload)) return;
+
+    memcpy(g_blePayload, value.data(), value.size());
+    g_bleLen = value.size();
+    g_blePayload[g_bleLen] = '\0';
     g_blePending = true;
   }
 };
 
-static void provisioningRun()
-{
-  uint64_t m = ESP.getEfuseMac();
-  char adv[24]; snprintf(adv, sizeof(adv), "EchoGrid-%04X", (uint16_t)(m & 0xFFFF));
+static void provisioningRun() {
+  uint64_t efuse = ESP.getEfuseMac();
+  char advertisingName[24];
+  snprintf(advertisingName, sizeof(advertisingName),
+           "EchoGrid-%04X", (uint16_t)(efuse & 0xffff));
 
-  NimBLEDevice::init(adv);
+  NimBLEDevice::init(advertisingName);
   NimBLEDevice::setMTU(185);
-  NimBLEServer* srv = NimBLEDevice::createServer();
-  NimBLEService* svc = srv->createService("6E400001-B5A3-F393-E0A9-E50E24DCCA9E");
-  auto* rx = svc->createCharacteristic("6E400002-B5A3-F393-E0A9-E50E24DCCA9E",
-                                       NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR);
-  rx->setCallbacks(new BleRxCb());
-  g_bleTx = svc->createCharacteristic("6E400003-B5A3-F393-E0A9-E50E24DCCA9E",
-                                       NIMBLE_PROPERTY::NOTIFY);
-  svc->start();
 
-  auto* a = NimBLEDevice::getAdvertising();
-  a->addServiceUUID("6E400001-B5A3-F393-E0A9-E50E24DCCA9E");
-  a->setName(adv);
-  a->start();
-  Serial.printf("[Prov] adv as %s\n", adv);
+  NimBLEServer* serverDevice = NimBLEDevice::createServer();
+  NimBLEService* service =
+    serverDevice->createService("6E400001-B5A3-F393-E0A9-E50E24DCCA9E");
 
-  uint32_t t0 = millis();
-  while (!g_bleDone && millis() - t0 < 300000) {
+  NimBLECharacteristic* rx = service->createCharacteristic(
+    "6E400002-B5A3-F393-E0A9-E50E24DCCA9E",
+    NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR);
+  rx->setCallbacks(new BleRxCallback());
+
+  g_bleTx = service->createCharacteristic(
+    "6E400003-B5A3-F393-E0A9-E50E24DCCA9E",
+    NIMBLE_PROPERTY::NOTIFY);
+
+  service->start();
+
+  NimBLEAdvertising* advertising = NimBLEDevice::getAdvertising();
+  advertising->addServiceUUID("6E400001-B5A3-F393-E0A9-E50E24DCCA9E");
+  advertising->setName(advertisingName);
+  advertising->start();
+
+  Serial.printf("[Prov] advertising %s\n", advertisingName);
+
+  uint32_t start = millis();
+  while (!g_bleDone && millis() - start < 300000) {
     if (g_blePending) {
       g_blePending = false;
       handleBlePayload((const uint8_t*)g_blePayload, g_bleLen);
     }
+    esp_task_wdt_reset();
     delay(50);
   }
 
-  a->stop();
+  advertising->stop();
   NimBLEDevice::deinit(true);
-  if (g_bleDone) { delay(3000); ESP.restart(); }
+
+  // 成功或超时都重启，避免停留在配网状态。
+  if (g_bleDone) delay(3000);
+  ESP.restart();
 }
 
 // ============================================================================
-// SECTION 9 — OLED
+// OLED
 // ============================================================================
-static U8G2_SSD1306_128X64_NONAME_F_HW_I2C g_oled(
+static U8G2_SSD1306_128X64_NONAME_F_HW_I2C oled(
   U8G2_R0, U8X8_PIN_NONE, I2C_SCL_PIN, I2C_SDA_PIN);
 
-static void oledStatus(const char* l1, const char* l2)
-{
-  g_oled.clearBuffer();
-  g_oled.setFont(u8g2_font_6x10_tf);
-  g_oled.drawStr(0, 20, l1);
-  g_oled.drawStr(0, 40, l2);
-  g_oled.sendBuffer();
+static void oledStatus(const char* line1, const char* line2) {
+  if (i2cMutex && xSemaphoreTake(i2cMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+    oled.clearBuffer();
+    oled.setFont(u8g2_font_6x10_tf);
+    oled.drawStr(0, 20, line1);
+    oled.drawStr(0, 40, line2);
+    oled.sendBuffer();
+    xSemaphoreGive(i2cMutex);
+  }
 }
 
-static void oledTask(void*)
-{
-  char b[24];
+static void oledTask(void*) {
+  char buffer[24];
   for (;;) {
-    bool online = (WiFi.status() == WL_CONNECTED);
-    bool lv     = leqValid;
-    float ll    = lastLeq;
-    float lp    = lastLp;
-    int   cc    = 0;
-    if (xSemaphoreTake(cacheMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
-      cc = cacheCnt;
+    bool connected = WiFi.status() == WL_CONNECTED;
+    float leq = lastLeq;
+    float lp = lastLp;
+    bool valid = leqValid;
+
+    int cached = 0;
+    if (cacheMutex && xSemaphoreTake(cacheMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+      cached = cacheCnt;
       xSemaphoreGive(cacheMutex);
     }
 
-    if (xSemaphoreTake(g_i2cMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
-      g_oled.clearBuffer();
-      g_oled.setFont(u8g2_font_6x10_tf);
-      g_oled.drawStr(0, 10, online ? "WiFi: OK" : "WiFi: OFF");
+    if (i2cMutex && xSemaphoreTake(i2cMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+      oled.clearBuffer();
+      oled.setFont(u8g2_font_6x10_tf);
+      oled.drawStr(0, 10, connected ? "WiFi: OK" : "WiFi: OFF");
 
-      if (lv) { snprintf(b, sizeof(b), "Leq: %.1f dBA", ll); g_oled.drawStr(0, 26, b); }
-      else    g_oled.drawStr(0, 26, "Leq: --");
+      if (valid) snprintf(buffer, sizeof(buffer), "Leq: %.1f dBA", leq);
+      else strcpy(buffer, "Leq: --");
+      oled.drawStr(0, 26, buffer);
 
-      snprintf(b, sizeof(b), "Lp:  %.1f dB", lp);
-      g_oled.drawStr(0, 42, b);
+      snprintf(buffer, sizeof(buffer), "Lp: %.1f dB", lp);
+      oled.drawStr(0, 42, buffer);
 
-      snprintf(b, sizeof(b), "Cache: %d", cc);
-      g_oled.drawStr(0, 58, b);
-      g_oled.sendBuffer();
-      xSemaphoreGive(g_i2cMutex);
+      snprintf(buffer, sizeof(buffer), "Cache: %d", cached);
+      oled.drawStr(0, 58, buffer);
+
+      oled.sendBuffer();
+      xSemaphoreGive(i2cMutex);
     }
+
+    esp_task_wdt_reset();
     vTaskDelay(pdMS_TO_TICKS(2000));
   }
 }
 
 // ============================================================================
-// SECTION 10 — AHT20
+// AHT20
 // ============================================================================
-static void aht20Task(void*)
-{
-  bool ok = false;
-  if (xSemaphoreTake(g_i2cMutex, portMAX_DELAY) == pdTRUE) {
-    ok = s_aht.begin();
-    xSemaphoreGive(g_i2cMutex);
+static void aht20Task(void*) {
+  bool initialized = false;
+  if (i2cMutex && xSemaphoreTake(i2cMutex, portMAX_DELAY) == pdTRUE) {
+    initialized = s_aht.begin();
+    xSemaphoreGive(i2cMutex);
   }
-  if (!ok) {
+
+  if (!initialized) {
     Serial.println("[AHT20] not found");
-    g_ahtOk = false;
-    vTaskDelete(nullptr); return;
+    g_ahtOk.store(false);
+    vTaskDelete(nullptr);
+    return;
   }
-  g_ahtOk = true;
+
+  g_ahtOk.store(true);
 
   for (;;) {
-    sensors_event_t h, t;
+    sensors_event_t humidity;
+    sensors_event_t temperature;
     bool got = false;
-    if (xSemaphoreTake(g_i2cMutex, pdMS_TO_TICKS(200)) == pdTRUE) {
-      got = s_aht.getEvent(&h, &t);
-      xSemaphoreGive(g_i2cMutex);
+
+    if (i2cMutex && xSemaphoreTake(i2cMutex, pdMS_TO_TICKS(200)) == pdTRUE) {
+      got = s_aht.getEvent(&humidity, &temperature);
+      xSemaphoreGive(i2cMutex);
     }
-    if (got && isfinite(t.temperature) && isfinite(h.relative_humidity)) {
-      g_tempC = t.temperature;
-      g_humRH = h.relative_humidity;
+
+    if (got && isfinite(temperature.temperature) &&
+        isfinite(humidity.relative_humidity)) {
+      g_tempC = temperature.temperature;
+      g_humRH = humidity.relative_humidity;
     }
+
+    esp_task_wdt_reset();
     vTaskDelay(pdMS_TO_TICKS(30000));
   }
 }
 
 // ============================================================================
-// SECTION 11 — 功放 + TTS
-// ============================================================================
-static void ampInit()
-{
-  i2s_config_t cfg = {
-    .mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_TX),
-    .sample_rate = AMP_SAMPLE_RATE,
-    .bits_per_sample = I2S_BITS_PER_SAMPLE_16BIT,
-    .channel_format = I2S_CHANNEL_FMT_ONLY_LEFT,
-    .communication_format = I2S_COMM_FORMAT_STAND_I2S,
-    .intr_alloc_flags = ESP_INTR_FLAG_LEVEL1,
-    .dma_buf_count = 4, .dma_buf_len = 512,
-    .use_apll = false, .tx_desc_auto_clear = true, .fixed_mclk = 0
-  };
-  esp_err_t r = i2s_driver_install(AMP_I2S_PORT, &cfg, 0, NULL);
-  if (r != ESP_OK) {
-    Serial.printf("[AMP] install fail: %s\n", esp_err_to_name(r));
-    return;
-  }
-  i2s_pin_config_t p = {
-    .mck_io_num = I2S_PIN_NO_CHANGE,
-    .bck_io_num = AMP_BCLK_PIN,
-    .ws_io_num  = AMP_LRC_PIN,
-    .data_out_num = AMP_DIN_PIN,
-    .data_in_num  = I2S_PIN_NO_CHANGE
-  };
-  r = i2s_set_pin(AMP_I2S_PORT, &p);
-  if (r != ESP_OK) Serial.printf("[AMP] pin fail: %s\n", esp_err_to_name(r));
-}
-
-static void playTts(const char* text)
-{
-  if (WiFi.status() != WL_CONNECTED) return;   // 断网时不入队，避免恢复后补播旧报警
-  if (!g_ttsQueue) return;
-  TtsJob j = {};
-  strncpy(j.text, text, sizeof(j.text) - 1);
-  xQueueSend(g_ttsQueue, &j, 0);
-}
-
-static void playTtsBlocking(const char* text)
-{
-  if (WiFi.status() != WL_CONNECTED) return;
-
-  WiFiClientSecure secure;
-  secure.setCACert(ROOT_CA_PEM);
-
-  HTTPClient http;
-  http.setTimeout(5000);
-  String url = String(API_BASE) + "/api/tts";
-  if (!http.begin(secure, url)) { Serial.println("[TTS] begin fail"); return; }
-  http.addHeader("Content-Type", "application/json");
-  if (strlen(INGEST_TOKEN) > 0)
-    http.addHeader("Authorization", String("Bearer ") + INGEST_TOKEN);
-
-  StaticJsonDocument<256> doc;
-  doc["input"]      = text;
-  doc["codec"]      = "pcm";
-  doc["sampleRate"] = AMP_SAMPLE_RATE;
-  String body; serializeJson(doc, body);
-
-  int code = http.POST(body);
-  if (code != 200) {
-    Serial.printf("[TTS] HTTP %d\n", code);
-    http.end(); return;
-  }
-
-  int sr = http.header("X-Audio-Sample-Rate").toInt();
-  if (sr > 0 && sr != AMP_SAMPLE_RATE)
-    Serial.printf("[TTS] WARN sr=%d != %d (pitch shifted)\n", sr, AMP_SAMPLE_RATE);
-
-  WiFiClient* s = http.getStreamPtr();
-  uint8_t buf[1024]; int len;
-  while ((len = s->readBytes(buf, sizeof(buf))) > 0) {
-    size_t wr;
-    i2s_write(AMP_I2S_PORT, buf, len, &wr, portMAX_DELAY);
-  }
-  i2s_zero_dma_buffer(AMP_I2S_PORT);
-  http.end();
-}
-
-static void audioTask(void*)
-{
-  TtsJob j;
-  for (;;) {
-    if (xQueueReceive(g_ttsQueue, &j, portMAX_DELAY) == pdTRUE)
-      playTtsBlocking(j.text);
-  }
-}
-
-// ============================================================================
-// SECTION 12 — HTTP 上传
+// HTTP UPLOAD
 // ============================================================================
 enum UploadStatus { UPLOAD_OK, UPLOAD_RETRY, UPLOAD_DROP };
 
-static UploadStatus checkHttpStatus(int code, const char* tag)
-{
+static void tlsEnsureCa() {
+  if (g_tlsCaInjected) return;
+  g_tlsClient.setCACert(ROOT_CA_PEM);
+  g_tlsCaInjected = true;
+}
+
+static void addAuth(HTTPClient& http) {
+  if (strlen(INGEST_TOKEN) > 0) {
+    http.addHeader("Authorization", String("Bearer ") + INGEST_TOKEN);
+  }
+}
+
+static UploadStatus checkHttpStatus(int code, const char* tag) {
   if (code >= 200 && code < 300) return UPLOAD_OK;
   if (code >= 400 && code < 500 && code != 408 && code != 429) {
     Serial.printf("[HTTP] %s DROP code=%d\n", tag, code);
@@ -732,383 +765,400 @@ static UploadStatus checkHttpStatus(int code, const char* tag)
   return UPLOAD_RETRY;
 }
 
-static void tlsEnsureCa()
-{
-  if (g_tlsCaInjected) return;
-  g_tlsClient.setCACert(ROOT_CA_PEM);
-  g_tlsCaInjected = true;
+static void fillReadingJson(JsonObject object, const ReadingItem& item) {
+  // 与仓库 API 一致：只发送 point_id/location/time/db/period。
+  object["point_id"] = item.point_id;
+  object["location"] = item.location;
+  object["time"] = item.time_iso;
+  object["db"] = item.db;
+  if (item.period[0] != '\0') object["period"] = item.period;
 }
 
-static void fillReadingJson(JsonObject o, const ReadingItem& it)
-{
-  o["point_id"]    = it.point_id;
-  o["location"]    = it.location;
-  o["measured_at"] = it.time_iso;
-  o["db"]          = it.db;
-  o["period"]      = it.period;
-
-  if (g_ahtOk) {
-    float tc = g_tempC;
-    float rh = g_humRH;
-    if (isfinite(tc)) o["temperature"] = tc;
-    if (isfinite(rh)) o["humidity"]    = rh;
-  }
-#if ENABLE_DEVICE_SEQ
-  o["seq"] = it.seq;
-#endif
-}
-
-static void addAuth(HTTPClient& http)
-{
-  if (strlen(INGEST_TOKEN) > 0)
-    http.addHeader("Authorization", String("Bearer ") + INGEST_TOKEN);
-}
-
-// 单条上传 — 参数按值传入（需要补齐 time_iso）
-static UploadStatus uploadSingleReading(ReadingItem item)
-{
+static UploadStatus uploadSingleReading(ReadingItem item) {
   if (WiFi.status() != WL_CONNECTED) return UPLOAD_RETRY;
-  if (!backfillTime(item)) return UPLOAD_RETRY;   // NTP 未就绪，进缓存等
+  if (!normalizeReading(item)) {
+    Serial.println("[HTTP] drop invalid db");
+    return UPLOAD_DROP;
+  }
+  if (!backfillTime(item)) return UPLOAD_RETRY;
 
   tlsEnsureCa();
   HTTPClient http;
   http.setTimeout(10000);
   http.setReuse(false);
+
   String url = String(API_BASE) + "/api/readings";
-  if (!http.begin(g_tlsClient, url)) { Serial.println("[HTTP] single begin fail"); return UPLOAD_RETRY; }
+  if (!http.begin(g_tlsClient, url)) return UPLOAD_RETRY;
+
   http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
   http.addHeader("Content-Type", "application/json");
   addAuth(http);
 
-  StaticJsonDocument<640> doc;
-  fillReadingJson(doc.to<JsonObject>(), item);
-  if (doc.overflowed()) {
-    Serial.printf("[JSON] single overflow usage=%u\n", (unsigned)doc.memoryUsage());
-    http.end(); return UPLOAD_DROP;
+  StaticJsonDocument<640> document;
+  fillReadingJson(document.to<JsonObject>(), item);
+
+  if (document.overflowed()) {
+    http.end();
+    return UPLOAD_DROP;
   }
-  String payload; payload.reserve(320);
-  serializeJson(doc, payload);
+
+  String payload;
+  serializeJson(document, payload);
+
   int code = http.POST(payload);
   http.end();
   return checkHttpStatus(code, "single");
 }
 
-// ?? 架构约束：批量接口必须 ATOMIC（全成或全败），否则 flushCache 按 seq 弹出会丢数据
-static UploadStatus batchUploadReadings(ReadingItem arr[], int num)
-{
-  if (WiFi.status() != WL_CONNECTED || num <= 0) return UPLOAD_RETRY;
+static UploadStatus batchUploadReadings(ReadingItem* items, int count) {
+  if (WiFi.status() != WL_CONNECTED || count <= 0) return UPLOAD_RETRY;
 
   tlsEnsureCa();
   HTTPClient http;
   http.setTimeout(15000);
   http.setReuse(false);
+
   String url = String(API_BASE) + "/api/readings/batch";
-  if (!http.begin(g_tlsClient, url)) { Serial.println("[HTTP] batch begin fail"); return UPLOAD_RETRY; }
+  if (!http.begin(g_tlsClient, url)) return UPLOAD_RETRY;
+
   http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
   http.addHeader("Content-Type", "application/json");
   addAuth(http);
 
-  static StaticJsonDocument<16384> doc;   // 落 BSS，不占堆
-  doc.clear();
-  JsonArray arrJson = doc["readings"].to<JsonArray>();
-  for (int i = 0; i < num; i++) {
-    if (arr[i].time_iso[0] == '\0') continue;
-    fillReadingJson(arrJson.add<JsonObject>(), arr[i]);
+  StaticJsonDocument<8192> document;
+  JsonArray readings = document["readings"].to<JsonArray>();
+
+  for (int i = 0; i < count; i++) {
+    if (items[i].time_iso[0] == '\0') continue;
+
+    ReadingItem item = items[i];
+    if (!normalizeReading(item)) continue;
+
+    JsonObject object = readings.add<JsonObject>();
+    fillReadingJson(object, item);
   }
-  if (arrJson.size() == 0) {
-    Serial.println("[Batch] WARN all filtered");
-    http.end(); return UPLOAD_DROP;
+
+  if (readings.size() == 0) {
+    http.end();
+    return UPLOAD_DROP;
   }
-  if (doc.overflowed()) {
-    Serial.printf("[JSON] batch overflow usage=%u\n", (unsigned)doc.memoryUsage());
-    http.end(); return UPLOAD_RETRY;
+  if (document.overflowed()) {
+    http.end();
+    return UPLOAD_RETRY;
   }
-  String payload; payload.reserve(8192);
-  serializeJson(doc, payload);
+
+  String payload;
+  serializeJson(document, payload);
+
   int code = http.POST(payload);
   http.end();
   return checkHttpStatus(code, "batch");
 }
 
 // ============================================================================
-// SECTION 13 — 环形缓存
+// RING CACHE
 // ============================================================================
-static void pushCache(const ReadingItem& item)
-{
-  // 只有既无 time_iso 又无 uptime_ms 的才拒绝
-  if (item.time_iso[0] == '\0' && item.uptime_ms == 0) {
-    Serial.println("[Cache] skip empty item"); return;
-  }
+static void pushCache(const ReadingItem& item) {
+  if (item.time_iso[0] == '\0' && item.uptime_ms == 0) return;
+  if (!cacheMutex) return;
   if (xSemaphoreTake(cacheMutex, pdMS_TO_TICKS(100)) != pdTRUE) return;
-  int idx = (cacheHead + cacheCnt) % MAX_CACHE_NUM;
+
+  int index = (cacheHead + cacheCnt) % MAX_CACHE_NUM;
   if (cacheCnt >= MAX_CACHE_NUM) {
     cacheHead = (cacheHead + 1) % MAX_CACHE_NUM;
     Serial.println("[Cache] full, overwrite oldest");
-  } else cacheCnt++;
-  cacheBuf[idx] = item;
+  } else {
+    cacheCnt++;
+  }
+
+  cacheBuf[index] = item;
   xSemaphoreGive(cacheMutex);
 }
 
-static bool flushCache()
-{
-  int n = 0, headSnap = 0;
+static bool popCacheThroughSeq(uint32_t maxSeq) {
+  if (!cacheMutex) return false;
   if (xSemaphoreTake(cacheMutex, pdMS_TO_TICKS(100)) != pdTRUE) return false;
-  n = cacheCnt; headSnap = cacheHead;
-  for (int i = 0; i < n; i++)
-    uploadBatchBuf[i] = cacheBuf[(headSnap + i) % MAX_CACHE_NUM];
+
+  int popped = 0;
+  while (cacheCnt > 0 &&
+         !seqNewer(cacheBuf[cacheHead].seq, maxSeq)) {
+    cacheHead = (cacheHead + 1) % MAX_CACHE_NUM;
+    cacheCnt--;
+    popped++;
+  }
+
   xSemaphoreGive(cacheMutex);
+  Serial.printf("[Cache] popped=%d remain=%d\n", popped, cacheCnt);
+  return true;
+}
 
-  if (n <= 0) return true;
+static bool flushCache() {
+  if (!cacheMutex) return false;
+  if (xSemaphoreTake(cacheMutex, pdMS_TO_TICKS(100)) != pdTRUE) return false;
 
-  // 补齐离线期间的时间戳；失败则保留缓存等 NTP
-  bool allBackfilled = true;
-  for (int i = 0; i < n; i++) {
-    if (!backfillTime(uploadBatchBuf[i])) { allBackfilled = false; break; }
-  }
-  if (!allBackfilled) {
-    Serial.println("[Cache] hold, NTP not ready for backfill");
-    return false;
-  }
-
-  UploadStatus st = batchUploadReadings(uploadBatchBuf, n);
-  if (st == UPLOAD_OK || st == UPLOAD_DROP) {
-    uint32_t mx = g_maxUploadSeq;
-    for (int i = 0; i < n; i++) if (seqNewer(uploadBatchBuf[i].seq, mx)) mx = uploadBatchBuf[i].seq;
-    if (seqNewer(mx, g_maxUploadSeq)) g_maxUploadSeq = mx;
-
-    if (xSemaphoreTake(cacheMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
-      int popped = 0;
-      // RFC1982 回绕安全比较
-      while (cacheCnt > 0 && !seqNewer(cacheBuf[cacheHead].seq, g_maxUploadSeq)) {
-        cacheHead = (cacheHead + 1) % MAX_CACHE_NUM;
-        cacheCnt--; popped++;
-      }
-      xSemaphoreGive(cacheMutex);
-      Serial.printf("[Cache] %s popped=%d remain=%d\n",
-                    st == UPLOAD_DROP ? "dropped" : "flushed", popped, cacheCnt);
-    }
+  if (cacheCnt == 0) {
+    xSemaphoreGive(cacheMutex);
     return true;
   }
+
+  int count = cacheCnt < BATCH_SIZE ? cacheCnt : BATCH_SIZE;
+  uint32_t maxSeq = g_maxUploadSeq;
+
+  for (int i = 0; i < count; i++) {
+    uploadBatchBuf[i] = cacheBuf[(cacheHead + i) % MAX_CACHE_NUM];
+    if (seqNewer(uploadBatchBuf[i].seq, maxSeq)) {
+      maxSeq = uploadBatchBuf[i].seq;
+    }
+  }
+
+  xSemaphoreGive(cacheMutex);
+
+  for (int i = 0; i < count; i++) {
+    if (!backfillTime(uploadBatchBuf[i])) {
+      Serial.println("[Cache] hold, NTP not ready");
+      return false;
+    }
+  }
+
+  UploadStatus status = batchUploadReadings(uploadBatchBuf, count);
+  if (status == UPLOAD_OK || status == UPLOAD_DROP) {
+    popCacheThroughSeq(maxSeq);
+    if (seqNewer(maxSeq, g_maxUploadSeq)) g_maxUploadSeq = maxSeq;
+    return true;
+  }
+
   Serial.println("[Cache] flush fail, keep");
   return false;
 }
 
-// ============================================================================
-// SECTION 14 — 上报任务
-// ============================================================================
-static void uploadTask(void*)
-{
+static void uploadTask(void*) {
   ReadingItem item;
-  uint32_t failStreak = 0, backoffMs = 0, lastFlushMs = 0;
-  const uint32_t MIN_BACKOFF = 1500;
+  uint32_t failStreak = 0;
+  uint32_t backoffMs = 0;
+  uint32_t lastFlushMs = 0;
 
   for (;;) {
-    BaseType_t got = xQueueReceive(uploadQueue, &item, pdMS_TO_TICKS(500));
-    bool attempted = false, success = false;
+    bool attempted = false;
+    bool success = false;
 
+    BaseType_t got = xQueueReceive(uploadQueue, &item, pdMS_TO_TICKS(500));
     if (got == pdTRUE) {
       attempted = true;
-      UploadStatus ss = uploadSingleReading(item);   // 传值
-      if (ss == UPLOAD_OK)         success = true;
-      else if (ss == UPLOAD_RETRY) pushCache(item);  // 注意用原始 item（time_iso 可能仍为空，靠 uptime 补）
-      else                         Serial.println("[Queue] drop toxic");
+      UploadStatus status = uploadSingleReading(item);
+      if (status == UPLOAD_OK) {
+        success = true;
+      } else if (status == UPLOAD_RETRY) {
+        pushCache(item);
+      } else {
+        Serial.println("[Queue] toxic reading dropped");
+      }
     }
 
     uint32_t now = millis();
     if (now - lastFlushMs >= backoffMs) {
-      lastFlushMs = now; attempted = true;
+      lastFlushMs = now;
+      attempted = true;
       if (flushCache()) success = true;
     }
 
-    if (success) { failStreak = 0; backoffMs = 0; }
-    else if (attempted) {
+    if (success) {
+      failStreak = 0;
+      backoffMs = 0;
+    } else if (attempted) {
       failStreak++;
-      uint32_t s = failStreak > 4 ? 4 : failStreak;
-      backoffMs = 5000u * (1u << (s - 1));
-      if (backoffMs < MIN_BACKOFF) backoffMs = MIN_BACKOFF;
-      if (backoffMs > 60000u)      backoffMs = 60000u;
-      Serial.printf("[Backoff] fail=%lu next=%lums\n",
-                    (unsigned long)failStreak, (unsigned long)backoffMs);
+      uint32_t shift = failStreak > 5 ? 5 : failStreak;
+      backoffMs = 5000u * (1u << (shift - 1));
+      if (backoffMs > 60000u) backoffMs = 60000u;
     }
+
+    esp_task_wdt_reset();
     taskYIELD();
   }
 }
 
 // ============================================================================
-// SECTION 15 — Web
+// WEB API
 // ============================================================================
-static void handleApiData()
-{
-  StaticJsonDocument<512> doc;
-  doc["point_id"] = POINT_ID;
-  doc["location"] = LOCATION;
-  String t = getISO8601Time();
-  if (t.length()) doc["measured_at"] = t;   // 与上传字段统一
-  doc["leqValid"] = leqValid;
-  if (leqValid) doc["db"] = lastLeq;
-  if (lastLp > -119.0f) doc["lp"] = lastLp;
-  if (g_ahtOk) {
-    float tc = g_tempC, rh = g_humRH;
-    if (isfinite(tc)) doc["temperature"] = tc;
-    if (isfinite(rh)) doc["humidity"]    = rh;
-  }
-  if (doc.overflowed()) {
-    server.send(500, "application/json", "{\"err\":\"json_overflow\"}");
-    return;
-  }
+static void handleApiData() {
+  StaticJsonDocument<512> document;
+  document["point_id"] = POINT_ID;
+  document["location"] = LOCATION;
+
+  String timeText = iso8601Time();
+  if (timeText.length()) document["measured_at"] = timeText;
+
+  document["leqValid"] = leqValid;
+  if (leqValid) document["db"] = lastLeq;
+  if (lastLp > -119.0f) document["lp"] = lastLp;
+
   String payload;
-  serializeJson(doc, payload);
+  serializeJson(document, payload);
   server.send(200, "application/json", payload);
 }
 
-static void handleApiStatus()
-{
-  StaticJsonDocument<512> doc;
-  doc["uptime_s"]  = millis() / 1000;
-  doc["wifi_st"]   = (int)WiFi.status();
-  doc["rssi"]      = WiFi.RSSI();
-  doc["heap"]      = (uint32_t)ESP.getFreeHeap();
-  doc["queue_len"] = (uint32_t)uxQueueMessagesWaiting(uploadQueue);
-  doc["seq"]       = g_seq;
-  doc["leq_valid"] = leqValid;
-  doc["last_lp"]   = lastLp;
-  if (xSemaphoreTake(cacheMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
-    doc["cache_cnt"] = cacheCnt;
+static void handleApiStatus() {
+  StaticJsonDocument<512> document;
+  document["uptime_s"] = millis() / 1000;
+  document["wifi_st"] = (int)WiFi.status();
+  document["rssi"] = WiFi.RSSI();
+  document["heap"] = (uint32_t)ESP.getFreeHeap();
+  document["queue_len"] = uploadQueue
+    ? (uint32_t)uxQueueMessagesWaiting(uploadQueue) : 0;
+  document["seq"] = g_seq;
+  document["leq_valid"] = leqValid;
+  document["last_lp"] = lastLp;
+
+  if (cacheMutex && xSemaphoreTake(cacheMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+    document["cache_cnt"] = cacheCnt;
     xSemaphoreGive(cacheMutex);
   }
-  String payload; serializeJson(doc, payload);
+
+  String payload;
+  serializeJson(document, payload);
   server.send(200, "application/json", payload);
 }
 
-static void handleRoot()
-{
+static void handleRoot() {
   server.send(200, "text/plain; charset=utf-8",
-              "EchoGrid Node\n/api/data  噪声\n/api/status 状态\n");
+              "EchoGrid Node\n/api/data\n/api/status\n");
 }
 
 // ============================================================================
-// SECTION 16 — setup / loop
+// SETUP AND LOOP
 // ============================================================================
-static bool tryConnectWifi(const NetworkConfig& c, uint32_t timeoutMs)
-{
+static bool tryConnectWifi(const NetworkConfig& config, uint32_t timeoutMs) {
   WiFi.mode(WIFI_STA);
-  if (c.hostname[0]) WiFi.setHostname(c.hostname);
+  if (config.hostname[0]) WiFi.setHostname(config.hostname);
   WiFi.setSleep(false);
-  WiFi.begin(c.ssid, c.pass);
-  uint32_t t0 = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - t0 < timeoutMs) delay(200);
+  WiFi.begin(config.ssid, config.pass);
+
+  uint32_t start = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - start < timeoutMs) {
+    esp_task_wdt_reset();
+    delay(200);
+  }
+
   return WiFi.status() == WL_CONNECTED;
 }
 
-void setup()
-{
+void setup() {
   Serial.begin(115200);
   delay(300);
   Serial.flush();
 
-  // I2C + 互斥量最先（OLED 和 AHT20 都要用）
-  Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN);
-  g_i2cMutex = xSemaphoreCreateMutex();
-  if (!g_i2cMutex) { Serial.println("[FATAL] i2c mutex"); while (1) delay(1000); }
+  esp_task_wdt_init(30, true);
+  esp_task_wdt_add(nullptr);
 
-  g_oled.begin();
-  g_oled.setFont(u8g2_font_6x10_tf);
+  Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN);
+  i2cMutex = xSemaphoreCreateMutex();
+  if (!i2cMutex) {
+    Serial.println("[FATAL] i2c mutex");
+    while (true) delay(1000);
+  }
+
+  oled.begin();
+  oled.setFont(u8g2_font_6x10_tf);
   oledStatus("Booting...", "");
 
-  // 网络配置
-  NetworkConfig cfg;
-  bool ok = nvsLoadNet(cfg) && tryConnectWifi(cfg, 30000);
-  if (!ok) {
-    oledStatus("Config Mode", "BLE: EchoGrid-*");
-    provisioningRun();                    // 成功会 ESP.restart()
-    nvsLoadNet(cfg);
+  NetworkConfig config;
+  bool connected = nvsLoadNet(config) && tryConnectWifi(config, 30000);
+
+  if (!connected) {
+    oledStatus("Config Mode", "BLE: EchoGrid-* ");
+    provisioningRun();
   }
 
-  bool online = (WiFi.status() == WL_CONNECTED);
-  oledStatus(online ? "WiFi OK" : "OFFLINE",
-             online ? WiFi.localIP().toString().c_str() : "No network");
-  if (online) configTime(TZ_OFFSET_SEC, 0, "ntp.aliyun.com", "ntp1.aliyun.com");
+  connected = WiFi.status() == WL_CONNECTED;
+  oledStatus(connected ? "WiFi OK" : "OFFLINE",
+             connected ? WiFi.localIP().toString().c_str() : "No network");
 
+  if (connected) {
+    configTime(TZ_OFFSET_SEC, 0,
+               "ntp.aliyun.com", "ntp1.aliyun.com");
+  }
+
+#if ENABLE_A_WEIGHTING
   designAWeighting((float)MIC_SAMPLE_RATE);
+#endif
 
-  // 队列 / 互斥量
-  uploadQueue  = xQueueCreate(QUEUE_DEPTH, sizeof(ReadingItem));
-  cacheMutex   = xSemaphoreCreateMutex();
-  g_ttsQueue   = xQueueCreate(4, sizeof(TtsJob));
-  if (!uploadQueue || !cacheMutex || !g_ttsQueue) {
+  uploadQueue = xQueueCreate(QUEUE_DEPTH, sizeof(ReadingItem));
+  cacheMutex = xSemaphoreCreateMutex();
+
+  if (!uploadQueue || !cacheMutex) {
     Serial.println("[FATAL] queue/mutex");
-    while (1) { delay(1000); Serial.print("."); }
+    while (true) delay(1000);
   }
 
-  // I2S 麦克风（失败即停机）
-  esp_err_t r = i2s_driver_install(MIC_I2S_PORT, &MIC_CFG, 0, NULL);
-  if (r != ESP_OK) { Serial.printf("[FATAL] mic %s\n", esp_err_to_name(r)); while (1) delay(1000); }
-  r = i2s_set_pin(MIC_I2S_PORT, &MIC_PIN);
-  if (r != ESP_OK) { Serial.printf("[FATAL] mic pin %s\n", esp_err_to_name(r)); while (1) delay(1000); }
+  esp_err_t result = i2s_driver_install(MIC_I2S_PORT, &MIC_CFG, 0, nullptr);
+  if (result != ESP_OK) {
+    Serial.printf("[FATAL] mic %s\n", esp_err_to_name(result));
+    while (true) delay(1000);
+  }
+
+  result = i2s_set_pin(MIC_I2S_PORT, &MIC_PIN);
+  if (result != ESP_OK) {
+    Serial.printf("[FATAL] mic pin %s\n", esp_err_to_name(result));
+    while (true) delay(1000);
+  }
   i2s_zero_dma_buffer(MIC_I2S_PORT);
 
-  ampInit();   // 失败可降级，不阻塞主流程
-
-  // 预热：丢前 3 帧，等 INMP441 上电稳定
-  {
-    static int32_t tmp[256];
-    for (int k = 0; k < 3; k++) {
-      uint32_t br;
-      i2s_read(MIC_I2S_PORT, tmp, sizeof(tmp), &br, pdMS_TO_TICKS(200));
-    }
-  }
-  // probe 验证对齐
-  {
-    static int32_t probe[256];
-    uint32_t br = 0;
-    if (i2s_read(MIC_I2S_PORT, probe, sizeof(probe), &br, pdMS_TO_TICKS(200)) == ESP_OK && br >= 4) {
-      int32_t mn = INT32_MAX, mx = INT32_MIN;
-      int cnt = br / 4;
-      for (int i = 0; i < cnt; i++) { if (probe[i] < mn) mn = probe[i]; if (probe[i] > mx) mx = probe[i]; }
-      Serial.printf("[I2S] probe min=%ld max=%ld n=%d (对齐正常 max 应 >1e7)\n", (long)mn, (long)mx, cnt);
-    } else {
-      Serial.println("[I2S] probe failed");
-    }
+  static int32_t warmup[256];
+  for (int i = 0; i < 3; i++) {
+    uint32_t bytesRead = 0;
+    i2s_read(MIC_I2S_PORT, warmup, sizeof(warmup), &bytesRead,
+             pdMS_TO_TICKS(200));
   }
 
-  // 任务（优先级从高到低）
-  if (xTaskCreate(uploadTask, "upload", UPLOAD_TASK_STACK, NULL, 2, NULL) != pdPASS) {
-    Serial.println("[FATAL] uploadTask"); while (1) delay(1000);
+  if (xTaskCreate(uploadTask, "upload", UPLOAD_TASK_STACK,
+                  nullptr, 2, nullptr) != pdPASS) {
+    Serial.println("[FATAL] uploadTask");
+    while (true) delay(1000);
   }
-  xTaskCreate(audioTask, "audio", 8192, NULL, 3, NULL);   // TLS，栈 8K，优先级高于 upload
-  xTaskCreate(aht20Task, "aht20", 4096, NULL, 0, NULL);
-  xTaskCreate(oledTask,  "oled",  4096, NULL, 0, NULL);
 
-  server.on("/api/data",   handleApiData);
+  xTaskCreate(aht20Task, "aht20", 4096, nullptr, 0, nullptr);
+  xTaskCreate(oledTask, "oled", 4096, nullptr, 0, nullptr);
+
+  server.on("/api/data", handleApiData);
   server.on("/api/status", handleApiStatus);
-  server.on("/",           handleRoot);
+  server.on("/", handleRoot);
   server.begin();
+
   Serial.println("[Web] started");
 }
 
-void loop()
-{
+void loop() {
   server.handleClient();
   updateLeq();
   wifiServiceTick();
+  esp_task_wdt_reset();
 
-  if (leqDirty && millis() - lastUploadTick > UPLOAD_INTERVAL) {
+  if (leqDirty && millis() - lastUploadTick >= UPLOAD_INTERVAL) {
     lastUploadTick = millis();
-    ReadingItem it;
-    copyToBuf(it.point_id, sizeof(it.point_id), String(POINT_ID));
-    copyToBuf(it.location, sizeof(it.location), String(LOCATION));
-    String t = getISO8601Time();
-    if (t.length() > 0) copyToBuf(it.time_iso, sizeof(it.time_iso), t);
-    else                it.time_iso[0] = '\0';
-    it.uptime_ms = millis();              // 总是记录，供离线补时间
-    it.period[0] = '\0';
-    it.db        = lastLeq;
-    it.seq       = ++g_seq;
 
-    if (xQueueSend(uploadQueue, &it, 0) != pdTRUE) {
-      Serial.println("[Queue] full, push cache");
-      pushCache(it);
+    ReadingItem item = {};
+    copyToBuf(item.point_id, sizeof(item.point_id), String(POINT_ID));
+    copyToBuf(item.location, sizeof(item.location), String(LOCATION));
+
+    String timeText = iso8601Time();
+    if (timeText.length()) {
+      copyToBuf(item.time_iso, sizeof(item.time_iso), timeText);
+    } else {
+      item.time_iso[0] = '\0';
     }
+
+    item.uptime_ms = millis();
+    item.db = lastLeq;
+    item.seq = ++g_seq;
+
+    if (normalizeReading(item)) {
+      if (xQueueSend(uploadQueue, &item, 0) != pdTRUE) {
+        Serial.println("[Queue] full, push cache");
+        pushCache(item);
+      }
+    } else {
+      Serial.println("[Loop] invalid db, reading dropped");
+    }
+
     leqDirty = false;
   }
 }
