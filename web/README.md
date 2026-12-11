@@ -1,6 +1,6 @@
 # EchoGrid Web 后端
 
-EchoGrid 校园噪声地图的 Node.js + PostgreSQL 后端。接口字段与主仓库 `README.md` 的「数据格式」一致，前端静态文件统一放在 `public/`（主仓库中为 `web/public`）。
+EchoGrid 校园噪声地图的 Node.js + PostgreSQL 后端。接口字段与主仓库 `README.md` 的「数据格式」一致，前端静态文件统一放在 `public/`（主仓库中为 `web/public`）。前端包含数据看板、蓝牙配网和语音合成页面，均由本服务直接托管。
 
 ## 目录结构
 
@@ -95,13 +95,31 @@ npm start       # 生产模式
 - `password authentication failed`：检查用户名、密码和 `DATABASE_URL` 是否正确。
 - SSL 相关错误：平台要求 SSL 时设置 `PGSSL=true`；也可以直接在连接串中使用平台提供的 `sslmode` 参数。
 
+## 前端页面
+
+前端为无构建的静态页面，由 Express 直接托管：
+
+| 路径 | 页面 | 说明 |
+|---|---|---|
+| `/` | 数据看板 | 测点状态、最新读数、噪声趋势、分时段对比和 CSV 导出 |
+| `/provision.html` | 蓝牙配网 | 通过 Web Bluetooth 为 ESP32 写入 WiFi、主机名和 MAC |
+| `/tts.html` | 语音合成 | 在浏览器内调用 TTS 接口并播放或下载音频 |
+
+数据看板使用 `GET /api/health`、`GET /api/points`、`GET /api/stats`、`GET /api/readings` 和 `GET /api/export.csv`，筛选条件会同步到请求参数；默认每 30 秒自动刷新，可手动暂停。
+
+蓝牙配网依赖浏览器的 Web Bluetooth，需要注意：
+
+- 支持桌面版 Chrome / Edge 和 Android Chrome；iOS Safari、Firefox 默认不支持
+- 页面必须通过 HTTPS 或 `localhost` 打开（用 `http://<局域网IP>:3000` 访问时浏览器不会启用 Web Bluetooth）
+- 设备选择必须由用户点击按钮触发，浏览器不会自动扫描
+
 ## 作为 npm 包使用
 
 `package.json` 已按标准 Node 包组织：
 
 - `main` / `exports`：入口为 `src/index.js`，可导入 `createApp`、`config`、`pool` 等
 - `bin`：提供 `echo-grid-server` 和 `echo-grid-migrate` 两个命令
-- `files`：发布时包含 `src`、`migrations`、`scripts`、`public`、`.env.example`
+- `files`：发布时包含 `src`、`migrations`、`scripts`、`public`、`.env.example`、`README.md`
 
 在本机全局安装：
 
@@ -148,6 +166,14 @@ npm pack --dry-run
 ## API
 
 所有响应均为 JSON（CSV 导出和 TTS 音频除外）。时间统一返回带时区的 ISO 8601 字符串，例如 `2026-12-05T10:30:00+08:00`。
+
+### API 索引
+
+```http
+GET /api
+```
+
+返回接口清单、支持的时段和当前时区偏移，可用于快速检查部署是否正常。
 
 ### 上报单条读数
 
@@ -229,13 +255,40 @@ GET /api/readings?point_id=P01&period=课间&from=2026-12-05%2008:00:00&to=2026-
 GET /api/readings/latest
 ```
 
+返回 `{ "data": [ ... ] }`，按 `point_id` 排序，每个测点一条最新记录；字段与单条上报返回的 `data` 相同，没有数据的测点不会出现。
+
 ### 测点列表与在线状态
 
 ```http
 GET /api/points
 ```
 
-返回每个测点的最近位置、最新读数，以及是否在 `ONLINE_WINDOW_MINUTES` 内上报过。
+返回每个测点的最近位置、最新读数，以及是否在 `ONLINE_WINDOW_MINUTES` 内上报过：
+
+```json
+{
+  "data": [
+    {
+      "point_id": "P01",
+      "location": "教学楼A走廊",
+      "created_at": "2026-12-05T08:00:00+08:00",
+      "updated_at": "2026-12-05T10:30:02+08:00",
+      "online": true,
+      "last_reading": {
+        "time": "2026-12-05T10:30:00+08:00",
+        "db": 62.3,
+        "period": "课间",
+        "pressure": 1013.2,
+        "temperature": 25.6,
+        "humidity": 60.2
+      }
+    }
+  ],
+  "meta": { "online_window_minutes": 5 }
+}
+```
+
+测点尚无任何读数时，`last_reading` 为 `null`。
 
 ### 汇总统计
 
@@ -362,6 +415,19 @@ int status = http.POST(body);
 GET /api/health
 ```
 
+数据库可用时返回 `200`：
+
+```json
+{
+  "status": "ok",
+  "database": "ok",
+  "time": "2026-12-05T10:30:00+08:00",
+  "uptime_seconds": 3600
+}
+```
+
+数据库不可用时返回 `503`，`status` 为 `error`、`database` 为 `unavailable`，并附带 `message`。
+
 ### 错误格式
 
 ```json
@@ -372,6 +438,71 @@ GET /api/health
   }
 }
 ```
+
+## 蓝牙配网（BLE Provisioning）
+
+设备进入配网模式后广播名称 `EchoGrid-XXXX`。`/provision.html` 通过 Web Bluetooth 连接设备，先开启 TX 通知，再向 RX 写入 UTF-8 JSON。
+
+### GATT 接口
+
+| 用途 | UUID | 属性 |
+|---|---|---|
+| Service | `6E400001-B5A3-F393-E0A9-E50E24DCCA9E` | Primary Service |
+| RX | `6E400002-B5A3-F393-E0A9-E50E24DCCA9E` | `Write`, `WriteWithoutResponse` |
+| TX | `6E400003-B5A3-F393-E0A9-E50E24DCCA9E` | `Notify` |
+
+设备 MTU 为 185，写入的 JSON 应控制在 185 字节以内。Web Bluetooth 不提供设置 MTU 的 API，页面不会修改设备 MTU。
+
+### 请求格式
+
+向 RX 写入 UTF-8 JSON：
+
+```json
+{
+  "ssid": "Campus-WiFi",
+  "pass": "password",
+  "hostname": "echogrid-P01",
+  "mac": "AA:BB:CC:DD:EE:FF"
+}
+```
+
+| 字段 | 必填 | 约束 |
+|---|---|---|
+| `ssid` | 是 | 1—32 字节 |
+| `pass` | 是 | 0—64 字节；开放网络传空字符串 |
+| `hostname` | 否 | 0—31 字节 |
+| `mac` | 否 | 17 字节，格式 `XX:XX:XX:XX:XX:XX` |
+
+长度均按 UTF-8 编码后的字节数计算，不是字符数。
+
+### 通知格式
+
+TX 通知的第一个字节为返回码，其余字节为 UTF-8 消息；成功时为设备拿到的 IP。
+
+| 返回码 | 名称 | 说明 |
+|---|---|---|
+| `0x00` | `PROV_OK` | 配网成功，消息为 IP，设备 3 秒后重启 |
+| `0x01` | `PROV_ACCEPTED` | 请求已接收，正在连接 WiFi |
+| `0x10` | `PROV_ERR_INVALID_JSON` | 不是合法 JSON |
+| `0x11` | `PROV_ERR_MISSING_SSID` | 缺少 `ssid` |
+| `0x12` | `PROV_ERR_SSID_LEN` | SSID 长度不在 1—32 字节 |
+| `0x13` | `PROV_ERR_PASS_LEN` | 密码长度超过 64 字节 |
+| `0x14` | `PROV_ERR_HOST_LEN` | 主机名超过 31 字节 |
+| `0x15` | `PROV_ERR_MAC_FORMAT` | MAC 格式错误 |
+| `0x18` | `PROV_ERR_NVS_WRITE` | NVS 写入失败 |
+| `0x20` | `PROV_ERR_WIFI_TIMEOUT` | WiFi 连接超时 |
+| `0x21` | `PROV_ERR_WIFI_AUTH` | WiFi 认证失败 |
+| `0x22` | `PROV_ERR_WIFI_NO_AP` | 找不到指定热点 |
+| `0x30` | `PROV_ERR_BUSY` | 设备忙，上一请求仍在处理 |
+
+### 交互时序
+
+1. 扫描并连接名称前缀为 `EchoGrid-` 的设备。
+2. 获取 Service，再获取 RX / TX 特征。
+3. 先订阅 TX 通知（`startNotifications`），再向 RX 写入 JSON。
+4. 同一时间只允许一个请求；收到 `0x01` 后最多等待 15 秒，直到收到 `0x00` 或 `0x2X`。
+5. 收到 `0x00` 后设备 3 秒后重启并断开蓝牙；收到 `0x30` 时等当前请求结束后再重试。
+6. 配网模式空闲 5 分钟后自动退出。
 
 ## ESP32 上报示例
 
@@ -398,7 +529,7 @@ int status = http.POST(body);
 npm test
 ```
 
-单元测试覆盖时间解析、时段推断、字段校验、查询参数和 CSV 输出，不需要数据库。
+单元测试覆盖时间解析、时段推断、字段校验、查询参数、CSV 输出、TTS 参数和数据库辅助逻辑，运行 `npm test` 不需要预先准备数据库。
 
 ## 与前端 / 子树的约定
 
@@ -418,7 +549,7 @@ git subtree push  --prefix=web <web-repo-url> main
 
 ## 数据与隐私
 
-数据库只保存测点编号、位置描述、采集时间、分贝值和时段，不保存音频，符合 README 中的隐私约定。
+数据库只保存测点编号、位置描述、采集时间、分贝值、时段，以及可选的温度、湿度和气压；不保存音频，也不保存蓝牙配网写入的 WiFi 密码。配网信息仅写入设备 NVS，不经过后端。
 
 ## TTS 来源与许可证
 
