@@ -156,3 +156,16 @@ esp_err_t config_store_save_location(const app_config_t *cfg)
 {
     return save_keys(cfg, false);
 }
+
+esp_err_t config_store_erase(void)
+{
+    // 整个 NVS 分区擦除：WiFi、设备标识、后台配置全部清空，
+    // 下次启动无 SSID 即进入蓝牙配网。
+    esp_err_t err = nvs_flash_erase();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "擦除 NVS 失败：%s", esp_err_to_name(err));
+    } else {
+        ESP_LOGW(TAG, "NVS 已擦除，重启后进入配网模式");
+    }
+    return err;
+}

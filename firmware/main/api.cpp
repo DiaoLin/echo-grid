@@ -200,6 +200,11 @@ esp_err_t api_heartbeat(api_heartbeat_result_t *result)
     int status = 0;
     esp_err_t err = http_json("POST", path, body, &status);
     free(body);
+    if (err == ESP_OK && status == 404) {
+        // 设备已在后台被删除，调用方应清空配置并重启进入配网。
+        ESP_LOGW(TAG, "设备已被后台删除（HTTP 404）");
+        return ESP_ERR_NOT_FOUND;
+    }
     if (err != ESP_OK || status != 200) return ESP_FAIL;
 
     cJSON *response = cJSON_Parse(s_response);

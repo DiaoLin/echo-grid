@@ -220,8 +220,16 @@ static void network_task(void *arg)
         if (now - last_heartbeat > (int64_t)HEARTBEAT_PERIOD_MS * 1000) {
             last_heartbeat = now;
             api_heartbeat_result_t result;
-            if (api_heartbeat(&result) == ESP_OK) {
+            esp_err_t hb_err = api_heartbeat(&result);
+            if (hb_err == ESP_OK) {
                 handle_heartbeat_result(&result);
+            } else if (hb_err == ESP_ERR_NOT_FOUND) {
+                // 后台已删除该设备：清空 NVS 并重启进入蓝牙配网。
+                ESP_LOGW(TAG, "设备已被后台删除，清除配置并重启进入配网");
+                display_status("设备已删除", "重启进入配网");
+                vTaskDelay(pdMS_TO_TICKS(1500));
+                config_store_erase();
+                esp_restart();
             }
         }
 
