@@ -9,6 +9,7 @@ typedef struct {
     bool wifi_connected;
     bool sensors_ok;
     bool time_valid;
+    int rssi;
     float db;
     float temperature;
     float humidity;

@@ -36,6 +36,8 @@
 // I2C 总线
 #define I2C_SDA_PIN 21
 #define I2C_SCL_PIN 22
+// NFP1315 屏幕模组，控制器为 SSD1315（兼容 SSD1306 指令集）。
+// 这里用 7 位地址 0x3C；模块资料上的 0x78 是 8 位地址（0x3C << 1）。
 #define OLED_I2C_ADDR 0x3C
 
 // ================= 运行参数 =================
@@ -46,7 +48,7 @@
 #define HEARTBEAT_PERIOD_MS 60000
 #define WIFI_CONNECT_TIMEOUT_MS 15000
 #define PROVISION_IDLE_TIMEOUT_MS (5 * 60 * 1000)
-#define DB_ALERT_THRESHOLD 55.0f
+#define DB_ALERT_THRESHOLD 80.0f
 #define DB_ALERT_COOLDOWN_MS (60 * 1000)
 #define BLE_DEVICE_NAME_PREFIX "EchoGrid-"
 

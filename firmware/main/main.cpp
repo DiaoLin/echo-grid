@@ -1,5 +1,6 @@
 #include "app_config.h"
 #include "app_state.h"
+#include "alert_sound.h"
 #include "api.h"
 #include "audio.h"
 #include "config_store.h"
@@ -25,6 +26,16 @@ static const char *TAG = "main";
 static bool s_registered;
 static bool s_tasks_started;
 
+// NTP 被防火墙拦截时，用后端 HTTP 服务的 Date 头同步时间。
+static bool sync_time_http_fallback(void)
+{
+    char url[128];
+    const char *host = strstr(ECHOGRID_API_BASE, "://");
+    host = host ? host + 3 : ECHOGRID_API_BASE;
+    snprintf(url, sizeof(url), "http://%s", host);
+    return wifi_sync_time_http(url);
+}
+
 static void update_time_state(void)
 {
     char time_text[8];
@@ -33,6 +44,7 @@ static void update_time_state(void)
     snprintf(g_app_state.time_text, sizeof(g_app_state.time_text), "%s", time_text);
     g_app_state.time_valid = strcmp(time_text, "--:--") != 0;
     g_app_state.wifi_connected = wifi_is_connected();
+    g_app_state.rssi = g_app_state.wifi_connected ? wifi_get_rssi() : -127;
     snprintf(g_app_state.hostname, sizeof(g_app_state.hostname), "%s", g_cfg.hostname);
     snprintf(g_app_state.location, sizeof(g_app_state.location), "%s", g_cfg.location);
     app_state_unlock();
@@ -46,6 +58,12 @@ static void ui_task(void *arg)
 
     while (true) {
         update_time_state();
+
+        if (display_status_active()) {
+            // 启动阶段的状态提示（WiFi 连接中、注册设备中……）优先显示
+            vTaskDelay(pdMS_TO_TICKS(200));
+            continue;
+        }
 
         if (provision_is_active()) {
             bool connected = provision_is_connected();
@@ -124,9 +142,10 @@ static void handle_heartbeat_result(const api_heartbeat_result_t *result)
         bool ok = false;
         if (strcmp(result->command_type, "speak") == 0 && result->command_text[0]) {
             ESP_LOGI(TAG, "执行语音指令 #%ld", result->command_id);
+            // 远程下发的语音可能较长，保持流式播放。
             esp_err_t err = audio_play_tts(
                 result->command_text,
-                result->command_voice[0] ? result->command_voice : NULL);
+                result->command_voice[0] ? result->command_voice : NULL, true);
             ok = (err == ESP_OK);
         }
         api_ack_command(result->command_id, ok,
@@ -142,6 +161,7 @@ static void network_task(void *arg)
     int64_t last_register = 0;
     int64_t last_reconnect = 0;
     int64_t last_db_alert = 0;
+    int64_t last_time_retry = 0;
 
     while (true) {
         int64_t now = esp_timer_get_time();
@@ -155,12 +175,22 @@ static void network_task(void *arg)
             continue;
         }
 
-        if (!s_registered && wifi_time_valid()
-            && now - last_register > 15LL * 1000 * 1000) {
+        // 时间还没同步时每 30 秒重试一次 HTTP Date 兜底（NTP 可能稍后恢复）。
+        if (!wifi_time_valid() && now - last_time_retry > 30LL * 1000 * 1000) {
+            last_time_retry = now;
+            sync_time_http_fallback();
+        }
+
+        if (!s_registered && now - last_register > 15LL * 1000 * 1000) {
             last_register = now;
-            s_registered = (api_register_device() == ESP_OK);
-            if (!s_registered) {
-                ESP_LOGW(TAG, "设备注册失败，稍后重试");
+            if (!wifi_time_valid()) {
+                // SNTP 未同步时 HTTPS 证书校验会失败，因此注册要等时间有效。
+                ESP_LOGW(TAG, "等待时间同步（SNTP）后才能注册设备");
+            } else {
+                s_registered = (api_register_device() == ESP_OK);
+                if (!s_registered) {
+                    ESP_LOGW(TAG, "设备注册失败，稍后重试");
+                }
             }
         }
 
@@ -171,13 +201,10 @@ static void network_task(void *arg)
                 || now - last_db_alert > (int64_t)DB_ALERT_COOLDOWN_MS * 1000)) {
             last_db_alert = now;
             ESP_LOGW(TAG, "分贝超过阈值 %.1f dB，播放语音提示", snapshot.db);
-            char alert_text[96];
-            snprintf(alert_text, sizeof(alert_text),
-                     "警告，当前环境噪声为%.0f分贝，已超过%.0f分贝，请注意。",
-                     snapshot.db, (double)DB_ALERT_THRESHOLD);
-            esp_err_t tts_err = audio_play_tts(alert_text, NULL);
+            // 自动告警：提示音已编入 flash，直接播放，无需联网或分配内存。
+            esp_err_t tts_err = audio_play_pcm(alert_pcm, alert_pcm_samples);
             if (tts_err != ESP_OK) {
-                ESP_LOGW(TAG, "噪声告警 TTS 失败：%s", esp_err_to_name(tts_err));
+                ESP_LOGW(TAG, "噪声告警播放失败：%s", esp_err_to_name(tts_err));
             }
         }
 
@@ -235,6 +262,18 @@ extern "C" void app_main(void)
 
     audio_init();
     wifi_init();
+
+    // 配网时若设置过自定义 MAC，真正应用到 STA 网卡（路由器后台可见）。
+    {
+        uint8_t hw_mac[6] = {0};
+        char hw_mac_str[18] = {0};
+        wifi_get_sta_mac(hw_mac);
+        config_mac_to_string(hw_mac, hw_mac_str);
+        if (g_cfg.mac[0] && strcmp(g_cfg.mac, hw_mac_str) != 0) {
+            wifi_set_sta_mac(g_cfg.mac);
+        }
+    }
+
     api_init();
 
     app_state_lock();
@@ -246,17 +285,23 @@ extern "C" void app_main(void)
     xTaskCreate(ui_task, "ui", 4096, NULL, 2, NULL);
 
     if (g_cfg.ssid[0]) {
-        char message[64];
-        snprintf(message, sizeof(message), "%s", g_cfg.ssid);
-        display_message("连接 WiFi", message);
+        display_status("WiFi 连接中", g_cfg.ssid);
         ESP_LOGI(TAG, "连接 WiFi：%s", g_cfg.ssid);
 
         err = wifi_connect(g_cfg.ssid, g_cfg.pass, g_cfg.hostname,
                            WIFI_CONNECT_TIMEOUT_MS);
         if (err == ESP_OK) {
+            display_status("同步时间中", "SNTP");
             wifi_start_sntp();
             wifi_wait_time(5000);
+            // 校园网常屏蔽 NTP（UDP 123），改用 HTTP Date 头兜底。
+            for (int i = 0; i < 3 && !wifi_time_valid(); ++i) {
+                if (sync_time_http_fallback()) break;
+                vTaskDelay(pdMS_TO_TICKS(1000));
+            }
+            display_status("注册设备中", "");
             s_registered = (api_register_device() == ESP_OK);
+            display_status(NULL, NULL);
             start_runtime_tasks();
 
             while (true) {
@@ -266,6 +311,7 @@ extern "C" void app_main(void)
         }
 
         ESP_LOGW(TAG, "WiFi 连接失败：%s，进入蓝牙配网", esp_err_to_name(err));
+        display_status(NULL, NULL);
         display_message("WiFi 失败", "进入配网模式");
         vTaskDelay(pdMS_TO_TICKS(1000));
     }

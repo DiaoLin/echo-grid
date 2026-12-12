@@ -7,6 +7,8 @@ idf_component_register(
     "wifi.cpp"
     "sensors.cpp"
     "display.cpp"
+    "ui_font.cpp"
+    "alert_sound.cpp"
     "audio.cpp"
     "api.cpp"
     "ota.cpp"

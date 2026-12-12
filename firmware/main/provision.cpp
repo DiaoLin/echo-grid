@@ -113,9 +113,9 @@ static int64_t s_last_activity_us;
 static char s_name[20];
 static char s_qr_url[256];
 static uint8_t s_token[8];
-static uint8_t s_oob[16];
+static uint8_t s_oob[8];   // 8 字节 OOB 足以防误配网，且能让二维码保持低版本、易于扫描
 static char s_token_b64[16];
-static char s_oob_b64[32];
+static char s_oob_b64[16];
 static uint8_t s_mfg_data[10];
 
 static uint8_t s_prepare_buf[PROV_BUF_SIZE];
@@ -229,9 +229,17 @@ static void provision_connect_task(void *arg)
             return;
         }
         ESP_LOGI(TAG, "配网成功，IP=%s", ip);
-        // 注册走 HTTPS，证书校验需要正确的系统时间。最多等 5 秒 SNTP。
+        // 注册走 HTTPS，证书校验需要正确的系统时间。最多等 5 秒 SNTP，
+        // 若被防火墙拦截 NTP，则用 HTTP Date 头兜底。
         wifi_start_sntp();
         wifi_wait_time(5000);
+        if (!wifi_time_valid()) {
+            char http_url[128];
+            const char *host = strstr(ECHOGRID_API_BASE, "://");
+            host = host ? host + 3 : ECHOGRID_API_BASE;
+            snprintf(http_url, sizeof(http_url), "http://%s", host);
+            wifi_sync_time_http(http_url);
+        }
         if (api_register_device() != ESP_OK) {
             ESP_LOGW(TAG, "配网后注册失败，重启后由主循环重试");
             notify_code(PROV_ERR_REGISTER, "已连接 WiFi，后台注册失败，重启后重试");

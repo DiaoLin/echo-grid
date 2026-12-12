@@ -14,10 +14,12 @@
 #include "u8g2.h"
 
 // 14px 文泉驿点阵字体：中文 14px，英文约 7px。
-// 如果希望减小固件体积，可在 menuconfig 或这里改用
-// u8g2_font_wqy14_t_chinese3（只包含常用字）。
+// 字体为子集（ui_font.cpp，由 firmware/tools/make_font_subset.py 生成），
+// 只包含界面实际用到的字形，约 6.7KB。
+extern const uint8_t u8g2_font_wqy14_t_ui[];
+
 #ifndef ECHOGRID_UI_FONT
-#define ECHOGRID_UI_FONT u8g2_font_wqy14_t_gb2312
+#define ECHOGRID_UI_FONT u8g2_font_wqy14_t_ui
 #endif
 
 static const char *TAG = "display";
@@ -26,6 +28,11 @@ static i2c_master_dev_handle_t s_oled;
 static SemaphoreHandle_t s_lock;
 static uint8_t s_i2c_buf[260];
 static size_t s_i2c_len;
+
+// 状态覆盖层（WiFi 连接中、注册设备中……）：显示期间主界面暂停刷新。
+static bool s_status_active;
+static char s_status_line1[32];
+static char s_status_line2[32];
 
 // 主界面四行：14px 字体 + 4/2/2px 行距，总高 64px。
 #define ROW1_BASELINE 12
@@ -154,17 +161,27 @@ static void ellipsize(char *out, size_t out_len, const char *src, int max_width)
     out[0] = '\0';
 }
 
-static void draw_wifi_icon(int x, int y, bool connected)
+static void draw_wifi_icon(int x, int y, bool connected, int rssi)
 {
-    if (connected) {
-        // 14x14 图标：底部圆点 + 三层弧线。
-        u8g2_DrawBox(&s_u8g2, x + 6, y + 11, 3, 3);
-        u8g2_DrawBox(&s_u8g2, x + 3, y + 7, 9, 2);
-        u8g2_DrawBox(&s_u8g2, x + 1, y + 4, 13, 2);
-        u8g2_DrawBox(&s_u8g2, x, y, 14, 2);
-    } else {
-        u8g2_DrawLine(&s_u8g2, x + 2, y + 2, x + 11, y + 11);
-        u8g2_DrawLine(&s_u8g2, x + 11, y + 2, x + 2, y + 11);
+    // 14x14 图标：底部圆点 + 圆弧（45°~135°，开口向上），弧数随信号强度变化。
+    int cx = x + 7;
+    int cy = y + 11;
+    u8g2_DrawDisc(&s_u8g2, cx, cy, 1, U8G2_DRAW_ALL);
+
+    if (!connected) {
+        u8g2_DrawArc(&s_u8g2, cx, cy, 8, 45, 135);
+        u8g2_DrawLine(&s_u8g2, x + 1, y + 2, x + 12, y + 12);
+        return;
+    }
+
+    // 中弱信号一层弧，强信号两层弧，极弱只剩圆点。
+    if (rssi >= -80) {
+        u8g2_DrawArc(&s_u8g2, cx, cy, 4, 45, 135);
+        u8g2_DrawArc(&s_u8g2, cx, cy, 5, 45, 135);
+    }
+    if (rssi >= -60) {
+        u8g2_DrawArc(&s_u8g2, cx, cy, 8, 45, 135);
+        u8g2_DrawArc(&s_u8g2, cx, cy, 9, 45, 135);
     }
 }
 
@@ -175,12 +192,14 @@ static void draw_main_locked(const app_state_t *s)
     u8g2_ClearBuffer(&s_u8g2);
     u8g2_SetFont(&s_u8g2, ECHOGRID_UI_FONT);
 
-    // 第一行：hostname | WiFi 图标 | 时间
+    // 第一行：hostname | 时间 | WiFi 图标（紧挨时间左侧 3px）
     char hostname[257];
-    ellipsize(hostname, sizeof(hostname), s->hostname, 56);
+    ellipsize(hostname, sizeof(hostname), s->hostname, 72);
     u8g2_DrawUTF8(&s_u8g2, 0, ROW1_BASELINE, hostname);
-    draw_wifi_icon(57, 0, s->wifi_connected);
-    draw_right(128, ROW1_BASELINE, s->time_valid ? s->time_text : "--:--");
+    const char *time_text = s->time_valid ? s->time_text : "--:--";
+    int time_width = u8g2_GetUTF8Width(&s_u8g2, time_text);
+    draw_right(128, ROW1_BASELINE, time_text);
+    draw_wifi_icon(128 - time_width - 3 - 14, 0, s->wifi_connected, s->rssi);
 
     // 第二行：温湿度 | 25.0C/50%
     u8g2_DrawUTF8(&s_u8g2, 0, ROW2_BASELINE, "温湿度");
@@ -232,7 +251,7 @@ static void qr_display_cb(esp_qrcode_handle_t qrcode, void *user_data)
     int modules = esp_qrcode_get_size(qrcode);
     if (modules <= 0) return;
 
-    const int quiet = 2;
+    const int quiet = 0;
     int inner = ctx->size - quiet * 2;
     int module = inner / modules;
     if (module < 1) module = 1;
@@ -281,7 +300,8 @@ static void draw_provision_locked(const char *qr_url, bool ble_connected)
             esp_qrcode_config_t cfg = {
                 .display_func_with_cb = qr_display_cb,
                 .max_qrcode_version = 10,
-                .qrcode_ecc_level = ESP_QRCODE_ECC_MED,
+                // 低纠错等级让同一内容用更少的模块，64px 屏幕上模块更大更易扫
+                .qrcode_ecc_level = ESP_QRCODE_ECC_LOW,
                 .user_data = &ctx,
             };
             esp_err_t err = esp_qrcode_generate(&cfg, qr_url);
@@ -317,4 +337,24 @@ void display_message(const char *line1, const char *line2)
     lock();
     draw_message_locked(line1, line2);
     unlock();
+}
+
+void display_status(const char *line1, const char *line2)
+{
+    if (!s_oled) return;
+    lock();
+    if (line1 && line1[0]) {
+        snprintf(s_status_line1, sizeof(s_status_line1), "%s", line1);
+        snprintf(s_status_line2, sizeof(s_status_line2), "%s", line2 ? line2 : "");
+        s_status_active = true;
+        draw_message_locked(s_status_line1, s_status_line2[0] ? s_status_line2 : NULL);
+    } else {
+        s_status_active = false;
+    }
+    unlock();
+}
+
+bool display_status_active(void)
+{
+    return s_status_active;
 }
