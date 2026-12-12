@@ -322,7 +322,12 @@
       speakBtn.textContent = '远程播放语音';
       speakBtn.addEventListener('click', () => sendSpeak(device.device_id));
 
-      actions.append(saveBtn, speakBtn);
+      const deleteBtn = document.createElement('button');
+      deleteBtn.className = 'btn btn-danger';
+      deleteBtn.textContent = '删除设备';
+      deleteBtn.addEventListener('click', () => deleteDevice(device.device_id));
+
+      actions.append(saveBtn, speakBtn, deleteBtn);
 
       const ota = document.createElement('div');
       ota.className = 'ota-box';
@@ -467,6 +472,23 @@
         showNotice('已清除设备的目标 OTA 版本。', 'success');
       } catch (err) {
         showNotice('清除 OTA 失败：' + err.message, 'error');
+      } finally {
+        setBusy(id, false);
+      }
+    }
+
+    async function deleteDevice(id) {
+      const ok = window.confirm(
+        '确定删除设备 ' + id + ' 吗？\n\n'
+        + '删除后设备会在下一次心跳（约 60 秒内）清空配置并重启进入配网模式，需要重新扫码配网。');
+      if (!ok) return;
+      setBusy(id, true);
+      try {
+        await api('/api/devices/' + encodeURIComponent(id), { method: 'DELETE' });
+        await loadDevices();
+        showNotice('设备已删除，将在下一次心跳时清空配置并进入配网模式。', 'success');
+      } catch (err) {
+        showNotice('删除设备失败：' + err.message, 'error');
       } finally {
         setBusy(id, false);
       }
