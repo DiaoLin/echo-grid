@@ -1,0 +1,533 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>EchoGrid 设备管理</title>
+  <meta name="description" content="EchoGrid 设备管理：查看设备在线状态、修改地点与主机名、下发 OTA 和远程语音。">
+  <style>
+    :root {
+      --primary: #2563eb;
+      --primary-dark: #1d4ed8;
+      --bg: #f5f7fb;
+      --surface: #ffffff;
+      --surface-alt: #f8fafc;
+      --text: #0f172a;
+      --muted: #64748b;
+      --border: #e2e8f0;
+      --ok: #059669;
+      --warn: #d97706;
+      --bad: #dc2626;
+      --shadow: 0 8px 24px rgba(15, 23, 42, 0.06);
+      --radius: 16px;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; background: var(--bg); color: var(--text); line-height: 1.5; }
+    .container { max-width: 1440px; margin: 0 auto; padding: 20px; }
+    .top-nav { display:flex; align-items:center; justify-content:space-between; gap:16px; margin-bottom:20px; padding:14px 18px; background:rgba(255,255,255,.92); border:1px solid var(--border); border-radius:16px; box-shadow:0 1px 2px rgba(0,0,0,.04); }
+    .brand { font-size:1.1rem; font-weight:800; color:var(--text); text-decoration:none; letter-spacing:-0.02em; }
+    .nav-links { display:flex; gap:8px; flex-wrap:wrap; }
+    .nav-link { padding:10px 14px; border-radius:10px; color:var(--muted); text-decoration:none; font-size:.9rem; font-weight:600; }
+    .nav-link:hover { background:#eff6ff; color:var(--primary); }
+    .nav-link.active { background:#dbeafe; color:var(--primary); }
+    .hero { display:flex; justify-content:space-between; align-items:flex-start; gap:20px; padding:28px; background:linear-gradient(135deg,#eff6ff 0%,#ffffff 55%,#f8fafc 100%); border:1px solid var(--border); border-radius:24px; box-shadow:var(--shadow); margin-bottom:20px; }
+    .hero h1 { font-size:2rem; letter-spacing:-0.03em; margin-bottom:8px; }
+    .hero p { color:var(--muted); max-width:800px; }
+    .hero-side { text-align:right; min-width:220px; }
+    .status-badge { display:inline-flex; align-items:center; gap:8px; padding:8px 12px; border-radius:999px; font-size:.85rem; font-weight:700; background:#f1f5f9; color:var(--muted); }
+    .status-badge .dot { width:8px; height:8px; border-radius:50%; background:#94a3b8; }
+    .status-badge.ok { background:#ecfdf5; color:#065f46; }
+    .status-badge.ok .dot { background:#10b981; }
+    .status-badge.bad { background:#fef2f2; color:#991b1b; }
+    .status-badge.bad .dot { background:#ef4444; }
+    .hero-meta { margin-top:10px; color:var(--muted); font-size:.85rem; }
+    .panel { background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); box-shadow:var(--shadow); margin-bottom:20px; }
+    .panel-header { padding:18px 20px; border-bottom:1px solid var(--border); display:flex; justify-content:space-between; align-items:flex-start; gap:16px; flex-wrap:wrap; }
+    .panel-title { font-size:1rem; font-weight:700; }
+    .panel-subtitle { color:var(--muted); font-size:.85rem; margin-top:4px; }
+    .panel-body { padding:20px; }
+    .actions { display:flex; gap:10px; flex-wrap:wrap; }
+    .btn { padding:10px 15px; border:none; border-radius:10px; font:inherit; font-size:.88rem; font-weight:700; cursor:pointer; transition:.2s; }
+    .btn-primary { background:var(--primary); color:white; }
+    .btn-primary:hover { background:var(--primary-dark); }
+    .btn-secondary { background:#f1f5f9; color:var(--text); border:1px solid var(--border); }
+    .btn-secondary:hover { background:#e2e8f0; }
+    .btn-danger { background:#fef2f2; color:#991b1b; border:1px solid #fecaca; }
+    .btn:disabled { opacity:.55; cursor:not-allowed; }
+    .field label { display:block; font-size:.82rem; font-weight:600; color:var(--muted); margin-bottom:6px; }
+    .field input, .field select { width:100%; padding:10px 12px; border:1px solid #cbd5e1; border-radius:10px; font:inherit; font-size:.9rem; background:white; color:var(--text); }
+    .field input:focus, .field select:focus { outline:none; border-color:var(--primary); box-shadow:0 0 0 3px rgba(37,99,235,.1); }
+    .toolbar { display:grid; grid-template-columns: 2fr 1fr auto; gap:14px; align-items:end; }
+    .kpis { display:grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap:16px; margin-bottom:20px; }
+    .kpi { background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); padding:18px; box-shadow:var(--shadow); }
+    .kpi-label { font-size:.82rem; color:var(--muted); font-weight:600; margin-bottom:8px; }
+    .kpi-value { font-size:1.8rem; font-weight:800; letter-spacing:-0.02em; line-height:1.1; }
+    .kpi-meta { margin-top:8px; font-size:.78rem; color:var(--muted); }
+    .devices-grid { display:grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap:16px; }
+    .device-card { border:1px solid var(--border); border-radius:16px; padding:18px; background:linear-gradient(180deg,#fff 0%,#fbfdff 100%); }
+    .device-top { display:flex; justify-content:space-between; gap:12px; align-items:flex-start; margin-bottom:12px; }
+    .device-id { font-weight:800; font-size:1rem; word-break:break-all; }
+    .device-host { color:var(--muted); font-size:.84rem; margin-top:3px; }
+    .online { display:inline-flex; align-items:center; gap:6px; font-size:.75rem; font-weight:700; padding:5px 9px; border-radius:999px; background:#f1f5f9; color:var(--muted); white-space:nowrap; }
+    .online.on { background:#ecfdf5; color:#065f46; }
+    .online.off { background:#fef2f2; color:#991b1b; }
+    .online .dot { width:7px; height:7px; border-radius:50%; background:currentColor; }
+    .meta-grid { display:grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap:8px; margin-bottom:14px; }
+    .meta { background:#f8fafc; border-radius:10px; padding:9px; min-width:0; }
+    .meta-label { font-size:.72rem; color:var(--muted); margin-bottom:3px; }
+    .meta-value { font-size:.86rem; font-weight:700; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .edit-grid { display:grid; grid-template-columns: 1fr 1fr; gap:12px; margin-bottom:12px; }
+    .ota-box { border-top:1px dashed var(--border); padding-top:12px; margin-top:12px; }
+    .ota-row { display:flex; justify-content:space-between; gap:10px; align-items:center; flex-wrap:wrap; }
+    .ota-text { font-size:.82rem; color:var(--muted); }
+    .ota-text strong { color:var(--text); }
+    .empty { padding:28px 16px; text-align:center; color:var(--muted); border:1px dashed var(--border); border-radius:14px; background:#fcfdff; }
+    .notice { padding:12px 14px; border-radius:12px; font-size:.88rem; margin-bottom:16px; border:1px solid #bfdbfe; background:#eff6ff; color:#1e40af; }
+    .notice.error { border-color:#fecaca; background:#fef2f2; color:#991b1b; }
+    .notice.success { border-color:#a7f3d0; background:#ecfdf5; color:#065f46; }
+    .muted { color:var(--muted); }
+    .footer-note { color:var(--muted); font-size:.8rem; margin-top:10px; }
+    @media (max-width: 1100px) { .devices-grid { grid-template-columns: 1fr; } .kpis { grid-template-columns: repeat(2, minmax(0,1fr)); } }
+    @media (max-width: 720px) { .container { padding:14px; } .hero { flex-direction:column; } .hero-side { text-align:left; } .toolbar { grid-template-columns: 1fr; } .kpis { grid-template-columns: 1fr 1fr; } .edit-grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <nav class="top-nav">
+      <a class="brand" href="/">EchoGrid</a>
+      <div class="nav-links">
+        <a class="nav-link" href="/">数据看板</a>
+        <a class="nav-link" href="/provision.html">蓝牙配网</a>
+        <a class="nav-link active" href="/devices.html">设备管理</a>
+        <a class="nav-link" href="/tts.html">语音合成</a>
+      </div>
+    </nav>
+
+    <section class="hero">
+      <div>
+        <h1>设备管理</h1>
+        <p>设备完成 BLE 配网并联网后会出现在这里。可以远程修改安装地点、主机名，按通道下发 OTA 固件，或让设备播放一段语音。</p>
+      </div>
+      <div class="hero-side">
+        <div class="status-badge" id="healthBadge"><span class="dot"></span><span id="healthText">正在检查服务…</span></div>
+        <div class="hero-meta">最后刷新：<span id="lastRefresh">-</span></div>
+        <div class="hero-meta">自动刷新：<span id="autoState">30 秒</span></div>
+      </div>
+    </section>
+
+    <div id="notice" class="notice" hidden></div>
+
+    <section class="kpis">
+      <div class="kpi"><div class="kpi-label">设备总数</div><div class="kpi-value" id="kpiTotal">-</div><div class="kpi-meta">已注册设备</div></div>
+      <div class="kpi"><div class="kpi-label">在线设备</div><div class="kpi-value" id="kpiOnline">-</div><div class="kpi-meta">按心跳窗口判断</div></div>
+      <div class="kpi"><div class="kpi-label">待升级</div><div class="kpi-value" id="kpiOta">-</div><div class="kpi-meta">已下发目标版本</div></div>
+      <div class="kpi"><div class="kpi-label">平均分贝</div><div class="kpi-value" id="kpiDb">-</div><div class="kpi-meta">最近一条读数</div></div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <div class="panel-title">管理选项</div>
+          <div class="panel-subtitle">如果后端设置了 <code>INGEST_TOKEN</code>，修改、OTA 和语音指令都需要采集令牌。</div>
+        </div>
+        <div class="actions">
+          <button class="btn btn-primary" id="refreshBtn">刷新设备</button>
+          <button class="btn btn-secondary" id="autoBtn">暂停自动刷新</button>
+        </div>
+      </div>
+      <div class="panel-body">
+        <div class="toolbar">
+          <div class="field">
+            <label for="tokenInput">采集令牌（X-API-Key）</label>
+            <input id="tokenInput" type="password" autocomplete="off" placeholder="未设置 INGEST_TOKEN 时可留空">
+          </div>
+          <div class="field">
+            <label for="channelFilter">OTA 通道</label>
+            <select id="channelFilter">
+              <option value="stable" selected>stable</option>
+              <option value="beta">beta</option>
+            </select>
+          </div>
+          <div class="actions">
+            <button class="btn btn-secondary" id="saveTokenBtn">保存令牌</button>
+          </div>
+        </div>
+        <div class="footer-note">令牌只保存在当前浏览器的 localStorage，不会写入后端数据库。</div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <div class="panel-title">设备列表</div>
+          <div class="panel-subtitle">地点和主机名保存后，设备会在下一次心跳（约 60 秒）自动同步。</div>
+        </div>
+      </div>
+      <div class="panel-body">
+        <div id="devices" class="devices-grid"></div>
+        <div id="empty" class="empty" hidden>还没有设备注册。请先在设备屏幕扫描二维码，用 Chrome / Edge 完成蓝牙配网。</div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const TOKEN_KEY = 'echogrid.ingestToken';
+    const state = { devices: [], auto: true, timer: null, busy: new Set() };
+
+    const el = (id) => document.getElementById(id);
+
+    function token() {
+      return el('tokenInput').value.trim();
+    }
+
+    function authHeaders(extra = {}) {
+      const headers = { 'Accept': 'application/json', ...extra };
+      if (token()) headers['X-API-Key'] = token();
+      return headers;
+    }
+
+    function showNotice(message, type = '') {
+      const notice = el('notice');
+      notice.hidden = !message;
+      notice.className = 'notice' + (type ? ' ' + type : '');
+      notice.textContent = message;
+    }
+
+    function formatTime(value) {
+      if (!value) return '-';
+      return String(value).replace('T', ' ').slice(0, 19);
+    }
+
+    function short(value, fallback = '-') {
+      return value === null || value === undefined || value === '' ? fallback : String(value);
+    }
+
+    function setHealth(ok, text) {
+      el('healthBadge').className = 'status-badge ' + (ok ? 'ok' : 'bad');
+      el('healthText').textContent = text;
+    }
+
+    async function api(url, options = {}) {
+      const res = await fetch(url, {
+        ...options,
+        headers: authHeaders(options.headers || {}),
+      });
+      const text = await res.text();
+      let body = null;
+      if (text) {
+        try { body = JSON.parse(text); } catch { body = { raw: text }; }
+      }
+      if (!res.ok) {
+        const message = body?.error?.message || body?.error || body?.message || `HTTP ${res.status}`;
+        throw new Error(message);
+      }
+      return body;
+    }
+
+    function readingText(reading) {
+      if (!reading) return ['-', '-', '-'];
+      const fmt = (value, digits, unit) => {
+        if (value === null || value === undefined || value === '') return '-';
+        const number = Number(value);
+        return Number.isFinite(number) ? number.toFixed(digits) + unit : '-';
+      };
+      return [
+        fmt(reading.temperature, 1, '°C'),
+        fmt(reading.humidity, 1, '%'),
+        fmt(reading.pressure, 0, ' hPa'),
+      ];
+    }
+
+    function deviceCard(device) {
+      const card = document.createElement('article');
+      card.className = 'device-card';
+      card.dataset.id = device.device_id;
+
+      const top = document.createElement('div');
+      top.className = 'device-top';
+      const title = document.createElement('div');
+      const id = document.createElement('div');
+      id.className = 'device-id';
+      id.textContent = device.device_id;
+      const host = document.createElement('div');
+      host.className = 'device-host';
+      host.textContent = `${short(device.hostname, '未设置主机名')} · 测点 ${device.point_id}`;
+      title.append(id, host);
+      const online = document.createElement('span');
+      online.className = 'online ' + (device.online ? 'on' : 'off');
+      online.innerHTML = '<span class="dot"></span>';
+      online.append(document.createTextNode(device.online ? '在线' : '离线'));
+      top.append(title, online);
+
+      const meta = document.createElement('div');
+      meta.className = 'meta-grid';
+      const [temp, hum, pressure] = readingText(device.last_reading);
+      const metas = [
+        ['固件', short(device.firmware_version, '未知')],
+        ['IP 地址', short(device.ip)],
+        ['信号', device.rssi === null ? '-' : `${device.rssi} dBm`],
+        ['温度', temp],
+        ['湿度', hum],
+        ['气压', pressure],
+        ['最近心跳', formatTime(device.last_seen)],
+        ['最近分贝', device.last_reading ? `${Number(device.last_reading.db).toFixed(1)} dB` : '-'],
+        ['硬件', short(device.hardware)],
+      ];
+      for (const [label, value] of metas) {
+        const item = document.createElement('div');
+        item.className = 'meta';
+        const l = document.createElement('div');
+        l.className = 'meta-label';
+        l.textContent = label;
+        const v = document.createElement('div');
+        v.className = 'meta-value';
+        v.textContent = value;
+        v.title = value;
+        item.append(l, v);
+        meta.append(item);
+      }
+
+      const edit = document.createElement('div');
+      edit.className = 'edit-grid';
+      const locationField = document.createElement('div');
+      locationField.className = 'field';
+      const locationLabel = document.createElement('label');
+      locationLabel.textContent = '安装地点';
+      const locationInput = document.createElement('input');
+      locationInput.value = device.location || '';
+      locationInput.maxLength = 128;
+      locationInput.dataset.role = 'location';
+      locationField.append(locationLabel, locationInput);
+
+      const hostField = document.createElement('div');
+      hostField.className = 'field';
+      const hostLabel = document.createElement('label');
+      hostLabel.textContent = '主机名';
+      const hostInput = document.createElement('input');
+      hostInput.value = device.hostname || '';
+      hostInput.maxLength = 64;
+      hostInput.dataset.role = 'hostname';
+      hostField.append(hostLabel, hostInput);
+      edit.append(locationField, hostField);
+
+      const actions = document.createElement('div');
+      actions.className = 'actions';
+      const saveBtn = document.createElement('button');
+      saveBtn.className = 'btn btn-primary';
+      saveBtn.textContent = '保存地点与主机名';
+      saveBtn.addEventListener('click', () => saveDevice(device.device_id, card));
+
+      const speakBtn = document.createElement('button');
+      speakBtn.className = 'btn btn-secondary';
+      speakBtn.textContent = '远程播放语音';
+      speakBtn.addEventListener('click', () => sendSpeak(device.device_id));
+
+      actions.append(saveBtn, speakBtn);
+
+      const ota = document.createElement('div');
+      ota.className = 'ota-box';
+      const otaRow = document.createElement('div');
+      otaRow.className = 'ota-row';
+      const otaText = document.createElement('div');
+      otaText.className = 'ota-text';
+      const target = device.target;
+      otaText.innerHTML = target
+        ? `已下发：<strong></strong> <span class="muted"></span>`
+        : `OTA 通道：<strong></strong>，尚未下发目标版本`;
+      const strong = otaText.querySelector('strong');
+      if (target) {
+        strong.textContent = target.version || '自定义固件';
+        otaText.querySelector('span').textContent = target.url ? `(${target.url})` : '';
+      } else {
+        strong.textContent = device.ota_channel;
+      }
+
+      const otaActions = document.createElement('div');
+      otaActions.className = 'actions';
+      const pushBtn = document.createElement('button');
+      pushBtn.className = 'btn btn-primary';
+      pushBtn.textContent = '下发 OTA';
+      pushBtn.addEventListener('click', () => pushOta(device.device_id));
+      const clearBtn = document.createElement('button');
+      clearBtn.className = 'btn btn-danger';
+      clearBtn.textContent = '清除 OTA';
+      clearBtn.disabled = !target;
+      clearBtn.dataset.alwaysDisabled = target ? '0' : '1';
+      clearBtn.addEventListener('click', () => clearOta(device.device_id));
+      otaActions.append(pushBtn, clearBtn);
+      otaRow.append(otaText, otaActions);
+      ota.append(otaRow);
+
+      card.append(top, meta, edit, actions, ota);
+      return card;
+    }
+
+    async function loadDevices() {
+      try {
+        const [health, body] = await Promise.all([
+          fetch('/api/health', { headers: { 'Accept': 'application/json' } }).then((r) => r.json()).catch(() => null),
+          api('/api/devices'),
+        ]);
+        if (health?.status === 'ok') setHealth(true, '服务正常');
+        else setHealth(false, '数据库或后端不可用');
+
+        state.devices = body.data || [];
+        render();
+        el('lastRefresh').textContent = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+        showNotice('');
+      } catch (err) {
+        setHealth(false, '服务不可用');
+        showNotice('加载设备失败：' + err.message, 'error');
+      }
+    }
+
+    function render() {
+      const list = el('devices');
+      list.replaceChildren();
+      el('empty').hidden = state.devices.length > 0;
+      for (const device of state.devices) list.append(deviceCard(device));
+
+      el('kpiTotal').textContent = String(state.devices.length);
+      el('kpiOnline').textContent = String(state.devices.filter((d) => d.online).length);
+      el('kpiOta').textContent = String(state.devices.filter((d) => d.target).length);
+      const dbs = state.devices
+        .map((d) => d.last_reading?.db)
+        .filter((v) => Number.isFinite(Number(v)));
+      el('kpiDb').textContent = dbs.length
+        ? (dbs.reduce((sum, v) => sum + Number(v), 0) / dbs.length).toFixed(1) + ' dB'
+        : '-';
+    }
+
+    function setBusy(id, value) {
+      if (value) state.busy.add(id);
+      else state.busy.delete(id);
+      for (const card of document.querySelectorAll('.device-card')) {
+        if (card.dataset.id !== id) continue;
+        for (const button of card.querySelectorAll('button')) {
+          if (value) {
+            if (button.dataset.locked === undefined) {
+              button.dataset.locked = button.disabled ? '1' : '0';
+            }
+            button.disabled = true;
+          } else {
+            button.disabled = button.dataset.alwaysDisabled === '1'
+              || button.dataset.locked === '1';
+            delete button.dataset.locked;
+          }
+        }
+      }
+    }
+
+    async function saveDevice(id, card) {
+      const location = card.querySelector('[data-role="location"]').value.trim();
+      const hostname = card.querySelector('[data-role="hostname"]').value.trim();
+      if (!location) {
+        showNotice('安装地点不能为空', 'error');
+        return;
+      }
+      setBusy(id, true);
+      try {
+        await api('/api/devices/' + encodeURIComponent(id), {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ location, hostname }),
+        });
+        await loadDevices();
+        showNotice('已保存，设备将在下一次心跳同步。', 'success');
+      } catch (err) {
+        showNotice('保存失败：' + err.message, 'error');
+      } finally {
+        setBusy(id, false);
+      }
+    }
+
+    async function pushOta(id) {
+      const channel = el('channelFilter').value;
+      setBusy(id, true);
+      try {
+        await api('/api/devices/' + encodeURIComponent(id) + '/ota', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ channel }),
+        });
+        await loadDevices();
+        showNotice(`已通过 ${channel} 通道下发 OTA，设备下一次心跳开始升级。`, 'success');
+      } catch (err) {
+        showNotice('下发 OTA 失败：' + err.message, 'error');
+      } finally {
+        setBusy(id, false);
+      }
+    }
+
+    async function clearOta(id) {
+      setBusy(id, true);
+      try {
+        await api('/api/devices/' + encodeURIComponent(id) + '/ota', { method: 'DELETE' });
+        await loadDevices();
+        showNotice('已清除设备的目标 OTA 版本。', 'success');
+      } catch (err) {
+        showNotice('清除 OTA 失败：' + err.message, 'error');
+      } finally {
+        setBusy(id, false);
+      }
+    }
+
+    async function sendSpeak(id) {
+      const text = window.prompt('输入要让设备播放的文字（最多 1000 字）：');
+      if (text === null) return;
+      const trimmed = text.trim();
+      if (!trimmed) {
+        showNotice('语音内容不能为空', 'error');
+        return;
+      }
+      setBusy(id, true);
+      try {
+        await api('/api/devices/' + encodeURIComponent(id) + '/commands', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ type: 'speak', text: trimmed }),
+        });
+        showNotice('语音指令已排队，设备下一次心跳会下载并播放。', 'success');
+      } catch (err) {
+        showNotice('发送语音失败：' + err.message, 'error');
+      } finally {
+        setBusy(id, false);
+      }
+    }
+
+    function setupAuto() {
+      if (state.timer) clearInterval(state.timer);
+      if (state.auto) {
+        state.timer = setInterval(() => {
+          if (document.activeElement && document.activeElement.closest('.device-card')) return;
+          loadDevices();
+        }, 30000);
+        el('autoState').textContent = '30 秒';
+        el('autoBtn').textContent = '暂停自动刷新';
+      } else {
+        el('autoState').textContent = '已暂停';
+        el('autoBtn').textContent = '开启自动刷新';
+      }
+    }
+
+    el('refreshBtn').addEventListener('click', loadDevices);
+    el('autoBtn').addEventListener('click', () => {
+      state.auto = !state.auto;
+      setupAuto();
+    });
+    el('saveTokenBtn').addEventListener('click', () => {
+      localStorage.setItem(TOKEN_KEY, token());
+      showNotice(token() ? '令牌已保存到当前浏览器。' : '已清除浏览器中的令牌。', 'success');
+      loadDevices();
+    });
+    el('channelFilter').addEventListener('change', () => {
+      showNotice('切换 OTA 通道后，点击设备卡片中的“下发 OTA”生效。');
+    });
+
+    const savedToken = localStorage.getItem(TOKEN_KEY);
+    if (savedToken) el('tokenInput').value = savedToken;
+    setupAuto();
+    loadDevices();
+  </script>
+</body>
+</html>
