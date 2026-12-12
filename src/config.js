@@ -6,6 +6,7 @@ const srcDir = path.dirname(fileURLToPath(import.meta.url));
 
 export const rootDir = path.resolve(srcDir, '..');
 export const publicDir = path.join(rootDir, 'public');
+export const firmwareDir = path.join(rootDir, 'firmware');
 
 // 优先读取当前工作目录的 .env；作为依赖安装时再回退到包目录的 .env
 dotenv.config({ quiet: true });

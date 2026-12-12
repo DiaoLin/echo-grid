@@ -1,6 +1,6 @@
 # EchoGrid Web 后端
 
-EchoGrid 校园噪声地图的 Node.js + PostgreSQL 后端。接口字段与主仓库 `README.md` 的「数据格式」一致，前端静态文件统一放在 `public/`（主仓库中为 `web/public`）。前端包含数据看板、蓝牙配网和语音合成页面，均由本服务直接托管。
+EchoGrid 校园噪声地图的 Node.js + PostgreSQL 后端。接口字段与主仓库 `README.md` 的「数据格式」一致，前端静态文件统一放在 `public/`（主仓库中为 `web/public`）。前端包含数据看板、蓝牙配网、设备管理和语音合成页面，均由本服务直接托管。
 
 ## 目录结构
 
@@ -12,16 +12,18 @@ web/
 │   ├── app.js               # Express 应用、静态托管
 │   ├── config.js            # 环境变量
 │   ├── db.js                # PostgreSQL 连接池 / 事务
-│   ├── routes/              # API 路由（含 TTS）
+│   ├── routes/              # API 路由（读数、设备、统计、TTS）
 │   ├── middleware/          # 鉴权、日志、错误处理
-│   └── lib/                 # 校验、时间、CSV、序列化、TTS
-├── migrations/              # PostgreSQL 迁移 SQL
+│   └── lib/                 # 校验、时间、CSV、设备、OTA、TTS
+├── migrations/              # PostgreSQL 迁移 SQL（001—003）
 ├── scripts/migrate.js       # 迁移执行器（bin）
-├── public/                  # 前端静态文件（数据看板 / 蓝牙配网 / TTS）
+├── public/                  # 前端静态文件（数据看板 / 配网 / 设备 / TTS）
 │   ├── .gitkeep
 │   ├── index.html           # 数据看板
 │   ├── provision.html       # 蓝牙配网
+│   ├── devices.html         # 设备管理与 OTA
 │   └── tts.html             # 语音合成
+├── firmware/                # OTA 固件目录 + manifest.json
 ├── test/                    # node:test 单元测试
 ├── package.json
 └── .env.example
@@ -87,7 +89,7 @@ npm start       # 生产模式
 - API 说明：http://localhost:3000/api
 - 健康检查：http://localhost:3000/api/health
 
-> 访问 `/` 会打开 `public/index.html` 数据看板；蓝牙配网页面为 `/provision.html`，语音合成页面为 `/tts.html`。API 本身在 `/api` 和 `/v1/audio/speech`。
+> 访问 `/` 会打开 `public/index.html` 数据看板；蓝牙配网页面为 `/provision.html`，设备管理页面为 `/devices.html`，语音合成页面为 `/tts.html`。API 本身在 `/api` 和 `/v1/audio/speech`。
 
 ### 数据库自动创建失败
 
@@ -102,10 +104,14 @@ npm start       # 生产模式
 | 路径 | 页面 | 说明 |
 |---|---|---|
 | `/` | 数据看板 | 测点状态、最新读数、噪声趋势、分时段对比和 CSV 导出 |
-| `/provision.html` | 蓝牙配网 | 通过 Web Bluetooth 为 ESP32 写入 WiFi、主机名和 MAC |
+| `/provision.html` | 蓝牙配网 | 通过 Web Bluetooth 为 ESP32 写入 WiFi、主机名和 MAC；支持二维码令牌与 OOB 校验 |
+| `/p?t=…&o=…` | 配网短链接 | 设备屏幕二维码使用，302 跳转到 `/provision.html` 并保留参数 |
+| `/devices.html` | 设备管理 | 查看在线设备、修改地点/主机名、下发 OTA、远程播放语音 |
 | `/tts.html` | 语音合成 | 在浏览器内调用 TTS 接口并播放或下载音频 |
 
 数据看板使用 `GET /api/health`、`GET /api/points`、`GET /api/stats`、`GET /api/readings` 和 `GET /api/export.csv`，筛选条件会同步到请求参数；默认每 30 秒自动刷新，可手动暂停。
+
+设备管理页面使用 `GET /api/devices`、`PATCH /api/devices/:device_id`、`POST /api/devices/:device_id/ota` 和 `POST /api/devices/:device_id/commands`。如果后端配置了 `INGEST_TOKEN`，页面顶部的“采集令牌”需要填写同一个值，写入类请求会通过 `X-API-Key` 发送。
 
 蓝牙配网依赖浏览器的 Web Bluetooth，需要注意：
 
@@ -119,7 +125,7 @@ npm start       # 生产模式
 
 - `main` / `exports`：入口为 `src/index.js`，可导入 `createApp`、`config`、`pool` 等
 - `bin`：提供 `echo-grid-server` 和 `echo-grid-migrate` 两个命令
-- `files`：发布时包含 `src`、`migrations`、`scripts`、`public`、`.env.example`、`README.md`
+- `files`：发布时包含 `src`、`migrations`、`scripts`、`public`、`firmware`、`.env.example`、`README.md`
 
 在本机全局安装：
 
@@ -316,6 +322,126 @@ point_id,location,time,db,period,pressure,temperature,humidity
 
 文件带 UTF-8 BOM，Excel 打开中文不乱码。
 
+### 设备注册与管理
+
+设备完成 BLE 配网、连上 WiFi 后，应调用 `POST /api/devices/register` 注册。注册会同时创建/更新对应的 `points` 记录，因此设备管理页和数据看板会立即出现该测点。
+
+首次注册采用设备上报的 `point_id` / hostname / location。同一 `device_id` 重复注册时，后台已保存的这三个字段不会被设备旧值覆盖；之后以设备管理页的 `PATCH` 为权威来源，并通过心跳同步回设备。这样管理员修改地点后，设备重启不会把地点改回“未设置”。
+
+```http
+POST /api/devices/register
+Content-Type: application/json
+X-API-Key: <INGEST_TOKEN>
+```
+
+```json
+{
+  "device_id": "AA:BB:CC:DD:EE:FF",
+  "point_id": "P01",
+  "hostname": "echogrid-P01",
+  "mac": "AA:BB:CC:DD:EE:FF",
+  "location": "教学楼A走廊",
+  "firmware_version": "0.1.0",
+  "hardware": "esp32",
+  "ip": "192.168.1.20",
+  "rssi": -55
+}
+```
+
+| 字段 | 必填 | 约束 |
+|---|---|---|
+| `device_id` | 是 | 1—64 位字母、数字、`:`、`_`、`-`；建议直接用 MAC |
+| `point_id` | 是 | 1—32 位字母、数字、`_`、`-` |
+| `hostname` | 否 | 最长 64 字符 |
+| `mac` | 否 | `AA:BB:CC:DD:EE:FF` |
+| `location` | 是 | 最长 128 字符 |
+| `firmware_version` / `hardware` | 否 | 最长 32 字符 |
+| `ip` | 否 | 合法 IPv4 / IPv6 |
+| `rssi` | 否 | -127—20 |
+
+设备列表与详情：
+
+```http
+GET /api/devices
+GET /api/devices/:device_id
+```
+
+返回设备档案、在线状态（按 `ONLINE_WINDOW_MINUTES` 判断）、最新读数、当前 OTA 目标和 `target`。后台修改地点/主机名：
+
+```http
+PATCH /api/devices/:device_id
+Content-Type: application/json
+X-API-Key: <INGEST_TOKEN>
+
+{ "location": "图书馆二楼", "hostname": "echogrid-L02" }
+```
+
+设备每 60 秒调用心跳接口，同时拉取后台配置、OTA 和待执行指令：
+
+```http
+POST /api/devices/:device_id/heartbeat
+Content-Type: application/json
+X-API-Key: <INGEST_TOKEN>
+
+{ "firmware_version": "0.1.0", "ip": "192.168.1.20", "rssi": -55 }
+```
+
+响应中的 `data.config` 包含 `point_id` / `location` / `hostname` / `heartbeat_seconds` / `reading_seconds`；`data.ota` 是需要执行的固件；`data.command` 是一条已标记为 `delivered` 的待执行指令。设备执行完语音指令后调用：
+
+```http
+POST /api/devices/:device_id/commands/:command_id/ack
+Content-Type: application/json
+X-API-Key: <INGEST_TOKEN>
+
+{ "status": "done", "result": { "message": "played" } }
+```
+
+远程语音指令：
+
+```http
+POST /api/devices/:device_id/commands
+Content-Type: application/json
+X-API-Key: <INGEST_TOKEN>
+
+{ "type": "speak", "text": "上课铃即将响起" }
+```
+
+设备配置读取：
+
+```http
+GET /api/devices/:device_id/config
+X-API-Key: <INGEST_TOKEN>
+```
+
+返回 `config`、`heartbeat_seconds`、`reading_seconds` 和 `ota`，可用于调试设备为什么没有拿到新配置。
+
+### OTA 固件与下发
+
+OTA 文件放在 `web/firmware/`，通过 `/firmware/*` 静态路径提供；供应商信息登记在 `web/firmware/manifest.json`：
+
+```json
+{
+  "stable": {
+    "version": "0.1.0",
+    "url": "/firmware/echogrid-0.1.0.bin",
+    "md5": "…",
+    "size": 1234567,
+    "notes": "首个 ESP-IDF 固件"
+  },
+  "beta": null
+}
+```
+
+相关接口：
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| `GET` | `/api/devices/:device_id/ota` | 查看设备当前应执行的 OTA |
+| `POST` | `/api/devices/:device_id/ota` | 后台按通道下发，body 可带 `{ "channel": "stable" }` |
+| `DELETE` | `/api/devices/:device_id/ota` | 清除已下发的目标版本 |
+
+`manifest.json` 中的 `url` 可以是 `/firmware/...` 相对路径，也可以是完整 `https://` 地址。相对路径对应的文件必须真实存在，否则接口返回 `OTA_NOT_AVAILABLE`。设备通过心跳拿到 `data.ota.url` 后使用 `esp_https_ota` 下载并写入 OTA 分区，完成后重启。设备重启上报的新 `firmware_version` 与 `target_version` 相同时，后台不再重复下发，固件也会跳过同版本 OTA，避免升级循环。
+
 ### 文字转语音（TTS）
 
 TTS 接口同时挂载在两个路径，参数和返回完全一致：
@@ -441,7 +567,17 @@ GET /api/health
 
 ## 蓝牙配网（BLE Provisioning）
 
-设备进入配网模式后广播名称 `EchoGrid-XXXX`。`/provision.html` 通过 Web Bluetooth 连接设备，先开启 TX 通知，再向 RX 写入 UTF-8 JSON。
+设备进入配网模式后广播名称 `EchoGrid-XXXX`，并在制造商自定义数据（AD type `0xFF`，company ID `0xFFFF`）中携带 8 字节随机令牌。设备屏幕同时显示二维码：
+
+```text
+https://echogrid.cc.cd/p?t=<base64url token>&o=<base64url oob>
+```
+
+- `t` 是广播令牌，网页用 `manufacturerData` 过滤，避免用户选错设备。
+- `o` 是 16 字节应用层 OOB 密钥，网页连接后先发送它，设备校验通过才接受 WiFi 参数。
+- 二维码本身是带外通道；设备屏幕是唯一可信来源。Web Bluetooth 无法把 OOB 数据注入操作系统原生配对栈，因此这里使用“应用层 OOB + 二维码”，而不是 LE Secure Connections 原生 OOB。该限制在 iOS Safari / Firefox 上更明显，配网请使用 Chrome / Edge。
+
+`/provision.html` 通过 Web Bluetooth 连接设备，先开启 TX 通知，再发送 OOB 校验包，最后向 RX 写入 UTF-8 JSON。
 
 ### GATT 接口
 
@@ -451,11 +587,17 @@ GET /api/health
 | RX | `6E400002-B5A3-F393-E0A9-E50E24DCCA9E` | `Write`, `WriteWithoutResponse` |
 | TX | `6E400003-B5A3-F393-E0A9-E50E24DCCA9E` | `Notify` |
 
-设备 MTU 为 185，写入的 JSON 应控制在 185 字节以内。Web Bluetooth 不提供设置 MTU 的 API，页面不会修改设备 MTU。
+设备希望协商 MTU 185；JSON 较长时网页优先使用 `writeValueWithResponse`，设备支持 Bluedroid 的 prepare write / execute write 长写重组，单包上限 512 字节。Web Bluetooth 不提供设置 MTU 的 API，页面不会主动修改设备 MTU。
 
 ### 请求格式
 
-向 RX 写入 UTF-8 JSON：
+第一步，发送 OOB 校验包（`o` 参数原样放入）：
+
+```json
+{ "oob": "二维码中的 o 参数" }
+```
+
+设备校验通过后通知 `0x02`（`PROV_OOB_OK`）；失败返回 `0x16`，未认证直接写 WiFi 参数返回 `0x17`。第二步，向 RX 写入配网 JSON：
 
 ```json
 {
@@ -468,12 +610,13 @@ GET /api/health
 
 | 字段 | 必填 | 约束 |
 |---|---|---|
+| `oob` | 是（单独一包或与 `ssid` 同包） | 与二维码 `o` 参数一致的 base64url 字符串 |
 | `ssid` | 是 | 1—32 字节 |
 | `pass` | 是 | 0—64 字节；开放网络传空字符串 |
-| `hostname` | 否 | 0—31 字节 |
-| `mac` | 否 | 17 字节，格式 `XX:XX:XX:XX:XX:XX` |
+| `hostname` | 否 | 0—31 字节；省略时用 `echogrid-XXXX` |
+| `mac` | 否 | 17 字节，格式 `XX:XX:XX:XX:XX:XX`；省略时用设备 STA MAC |
 
-长度均按 UTF-8 编码后的字节数计算，不是字符数。
+长度均按 UTF-8 编码后的字节数计算，不是字符数。设备会用 `hostname` 生成 `point_id`，默认地点为“未设置”，联网注册后可在设备管理页远程修改。
 
 ### 通知格式
 
@@ -481,15 +624,19 @@ TX 通知的第一个字节为返回码，其余字节为 UTF-8 消息；成功�
 
 | 返回码 | 名称 | 说明 |
 |---|---|---|
-| `0x00` | `PROV_OK` | 配网成功，消息为 IP，设备 3 秒后重启 |
-| `0x01` | `PROV_ACCEPTED` | 请求已接收，正在连接 WiFi |
+| `0x00` | `PROV_OK` | 配网成功，消息为 IP，设备已注册，3 秒后重启 |
+| `0x01` | `PROV_ACCEPTED` | 配网请求已接收，正在连接 WiFi |
+| `0x02` | `PROV_OOB_OK` | OOB 校验通过，可以发送 WiFi 参数 |
 | `0x10` | `PROV_ERR_INVALID_JSON` | 不是合法 JSON |
 | `0x11` | `PROV_ERR_MISSING_SSID` | 缺少 `ssid` |
 | `0x12` | `PROV_ERR_SSID_LEN` | SSID 长度不在 1—32 字节 |
 | `0x13` | `PROV_ERR_PASS_LEN` | 密码长度超过 64 字节 |
 | `0x14` | `PROV_ERR_HOST_LEN` | 主机名超过 31 字节 |
 | `0x15` | `PROV_ERR_MAC_FORMAT` | MAC 格式错误 |
+| `0x16` | `PROV_ERR_OOB` | OOB 校验失败，请重新扫描二维码 |
+| `0x17` | `PROV_ERR_NOT_AUTH` | 尚未完成 OOB 校验 |
 | `0x18` | `PROV_ERR_NVS_WRITE` | NVS 写入失败 |
+| `0x19` | `PROV_ERR_REGISTER` | 注册到后台失败（设备仍会重启并重试） |
 | `0x20` | `PROV_ERR_WIFI_TIMEOUT` | WiFi 连接超时 |
 | `0x21` | `PROV_ERR_WIFI_AUTH` | WiFi 认证失败 |
 | `0x22` | `PROV_ERR_WIFI_NO_AP` | 找不到指定热点 |
@@ -497,14 +644,17 @@ TX 通知的第一个字节为返回码，其余字节为 UTF-8 消息；成功�
 
 ### 交互时序
 
-1. 扫描并连接名称前缀为 `EchoGrid-` 的设备。
-2. 获取 Service，再获取 RX / TX 特征。
-3. 先订阅 TX 通知（`startNotifications`），再向 RX 写入 JSON。
-4. 同一时间只允许一个请求；收到 `0x01` 后最多等待 15 秒，直到收到 `0x00` 或 `0x2X`。
-5. 收到 `0x00` 后设备 3 秒后重启并断开蓝牙；收到 `0x30` 时等当前请求结束后再重试。
-6. 配网模式空闲 5 分钟后自动退出。
+1. 扫描设备屏幕二维码，打开 `/p?t=…&o=…`；网页用 `manufacturerData` 的 `companyIdentifier: 0xFFFF` 和 `dataPrefix: token` 过滤设备。
+2. 连接后获取 Service，再获取 RX / TX 特征，先订阅 TX 通知（`startNotifications`）。
+3. 向 RX 写入 `{ "oob": "…" }`；等待 `0x02`。失败收到 `0x16` / `0x17` 时停止，提示重新扫码。
+4. 收到 `0x02` 后再写入 SSID / 密码 / 主机名 / MAC；同一时间只允许一个请求。
+5. WiFi 连接最长等待 15 秒，随后设备还可能调用注册接口；最终收到 `0x00`、`0x19` 或 `0x2X`。
+6. 收到 `0x00` 后设备 3 秒后重启并断开蓝牙；收到 `0x19` 表示 WiFi 已保存但后台注册失败，设备重启后会继续重试；收到 `0x30` 时等当前请求结束后再重试。
+7. 配网模式空闲 5 分钟后自动重启；设备重启后根据 NVS 中的 WiFi 配置联网、注册并开始上报。
 
 ## ESP32 上报示例
+
+仓库的 `firmware/` 已提供 ESP-IDF 5.2+ 工程（`main/` 下为 C 模块），包含 I2S 麦克风/功放、AHT20+BMP280、SSD1306 四行界面、二维码 BLE 配网、设备注册、心跳、远程语音和 OTA。下面的 Arduino 片段仅用于说明最小 HTTP 上报格式。
 
 ESP32 只需发送 HTTP POST：
 
@@ -529,7 +679,7 @@ int status = http.POST(body);
 npm test
 ```
 
-单元测试覆盖时间解析、时段推断、字段校验、查询参数、CSV 输出、TTS 参数和数据库辅助逻辑，运行 `npm test` 不需要预先准备数据库。
+单元测试覆盖时间解析、时段推断、字段校验、设备注册/更新/指令校验、OTA manifest、查询参数、CSV 输出、TTS 参数和数据库辅助逻辑，运行 `npm test` 不需要预先准备数据库。
 
 ## 与前端 / 子树的约定
 
@@ -549,7 +699,7 @@ git subtree push  --prefix=web <web-repo-url> main
 
 ## 数据与隐私
 
-数据库只保存测点编号、位置描述、采集时间、分贝值、时段，以及可选的温度、湿度和气压；不保存音频，也不保存蓝牙配网写入的 WiFi 密码。配网信息仅写入设备 NVS，不经过后端。
+数据库保存测点编号、位置描述、采集时间、分贝值、时段、可选的温度/湿度/气压，以及设备档案（设备 ID、主机名、MAC、固件版本、IP、RSSI、在线时间和 OTA 目标）。设备指令的文本内容会暂存于 `device_commands`，完成后保留状态和结果。后端不保存音频，也不保存蓝牙配网写入的 WiFi 密码；SSID、密码和 OOB 密钥只写入设备 NVS，配网数据不经过后端。二维码中的 OOB 密钥只在本次配网周期内有效，设备重启后会重新生成。
 
 ## TTS 来源与许可证
 

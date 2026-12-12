@@ -21,6 +21,7 @@
     "migrations",
     "scripts",
     "public",
+    "firmware",
     ".env.example",
     "README.md"
   ],

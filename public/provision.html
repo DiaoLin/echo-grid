@@ -3,6 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="referrer" content="no-referrer">
     <title>EchoGrid 蓝牙配网</title>
     <meta name="description" content="通过浏览器蓝牙为 EchoGrid 设备配置 WiFi、主机名和 MAC 标识。">
     <style>
@@ -126,13 +127,14 @@
             <div class="nav-links">
                 <a class="nav-link" href="/">数据看板</a>
                 <a class="nav-link active" href="/provision.html">蓝牙配网</a>
+                <a class="nav-link" href="/devices.html">设备管理</a>
                 <a class="nav-link" href="/tts.html">语音合成</a>
             </div>
         </nav>
 
         <section class="hero">
             <h1>蓝牙配网</h1>
-            <p>在支持 Web Bluetooth 的浏览器中连接 EchoGrid 设备，为它写入 WiFi、主机名和 MAC 标识。设备会通过 Notify 返回配网状态，成功后自动重启。</p>
+            <p>扫描设备屏幕上的二维码打开本页，浏览器会用二维码中的 0xFF 制造商数据令牌筛选设备，并用 OOB 校验码完成带外认证。连接后即可写入 WiFi、主机名和 MAC 标识，设备通过 Notify 返回状态，成功后自动重启并注册到后台。</p>
         </section>
 
         <div id="supportNotice" class="notice"></div>
@@ -159,6 +161,7 @@
                         <div class="k">设备名称</div><div class="v" id="deviceName">-</div>
                         <div class="k">设备 ID</div><div class="v" id="deviceId">-</div>
                         <div class="k">Service</div><div class="v">6E400001-B5A3-F393-E0A9-E50E24DCCA9E</div>
+                        <div class="k">二维码令牌</div><div class="v" id="tokenState">未从二维码读取</div>
                         <div class="k">最近状态</div><div class="v" id="lastStatus">等待操作</div>
                     </div>
 
@@ -190,6 +193,12 @@
                             </div>
                         </div>
 
+                        <div class="form-group">
+                            <label class="form-label" for="oob">OOB 校验码 *</label>
+                            <input class="form-input" id="oob" maxlength="80" placeholder="扫描设备屏幕二维码后自动填入">
+                            <div class="form-help">二维码中的带外校验码。设备会先校验它，再接受 SSID 和密码。未扫描二维码时请手动输入设备屏幕参数。</div>
+                        </div>
+
                         <div class="actions">
                             <button class="btn btn-primary" type="submit" id="sendBtn" disabled>写入配网信息</button>
                             <button class="btn btn-secondary" type="button" id="clearLogBtn">清空日志</button>
@@ -215,10 +224,18 @@
         const RX_UUID = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
         const TX_UUID = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
         const MAC_RE = /^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/;
+        const params = new URLSearchParams(window.location.search);
+        const qrToken = params.get('t') || '';
+        const qrOob = params.get('o') || '';
+        const bluetoothSupported = Boolean(navigator.bluetooth);
 
         const CODES = {
             0x00: { name: 'PROV_OK', text: '配网成功', type: 'ok' },
             0x01: { name: 'PROV_ACCEPTED', text: '已接收，设备正在连接 WiFi（最长 15 秒）', type: 'warn' },
+            0x02: { name: 'PROV_OOB_OK', text: 'OOB 校验通过', type: 'ok' },
+            0x16: { name: 'PROV_ERR_OOB', text: 'OOB 校验失败，请重新扫描设备屏幕二维码', type: 'err' },
+            0x17: { name: 'PROV_ERR_NOT_AUTH', text: '尚未完成 OOB 校验，请重新扫描二维码', type: 'err' },
+            0x19: { name: 'PROV_ERR_REGISTER', text: '设备已连接 WiFi，但注册到后台失败，将在重启后重试', type: 'warn' },
             0x10: { name: 'PROV_ERR_INVALID_JSON', text: '格式错误：设备收到的不是合法 JSON', type: 'err' },
             0x11: { name: 'PROV_ERR_MISSING_SSID', text: '字段缺失：缺少 ssid', type: 'err' },
             0x12: { name: 'PROV_ERR_SSID_LEN', text: 'SSID 长度错误（1-32 字节）', type: 'err' },
@@ -237,8 +254,45 @@
         let rxCharacteristic = null;
         let txCharacteristic = null;
         let busy = false;
+        let oobVerified = false;
+        let codeWaiter = null;
 
         const el = (id) => document.getElementById(id);
+
+        function base64UrlToBytes(value) {
+            const text = String(value || '').replace(/-/g, '+').replace(/_/g, '/');
+            const padded = text + '='.repeat((4 - (text.length % 4)) % 4);
+            const binary = atob(padded);
+            return Uint8Array.from(binary, (char) => char.charCodeAt(0));
+        }
+
+        function waitForCode(codes, timeoutMs) {
+            return new Promise((resolve, reject) => {
+                if (codeWaiter) {
+                    clearTimeout(codeWaiter.timer);
+                }
+                const timer = setTimeout(() => {
+                    codeWaiter = null;
+                    reject(new Error('等待设备响应超时'));
+                }, timeoutMs);
+                codeWaiter = { codes, resolve, reject, timer };
+            });
+        }
+
+        function settleWaiter(code, payload) {
+            if (!codeWaiter) return;
+            if (!codeWaiter.codes.includes(code)) return;
+            clearTimeout(codeWaiter.timer);
+            const waiter = codeWaiter;
+            codeWaiter = null;
+            waiter.resolve({ code, payload });
+        }
+
+        function cancelWaiter() {
+            if (!codeWaiter) return;
+            clearTimeout(codeWaiter.timer);
+            codeWaiter = null;
+        }
 
         function setPill(id, text, state) {
             const pill = el(id);
@@ -249,6 +303,7 @@
         function setConnected(connected) {
             setPill('connPill', connected ? '已连接' : '未连接', connected ? 'ok' : '');
             el('disconnectBtn').disabled = !connected;
+            el('connectBtn').disabled = connected || busy || !bluetoothSupported;
             el('sendBtn').disabled = !connected || !txCharacteristic || busy;
         }
 
@@ -261,7 +316,8 @@
             busy = value;
             setPill('busyPill', value ? '配网中' : '空闲', value ? 'warn' : '');
             el('sendBtn').disabled = !device || !txCharacteristic || busy;
-            el('connectBtn').disabled = busy;
+            el('connectBtn').disabled = busy || !bluetoothSupported
+                || Boolean(device?.gatt?.connected);
         }
 
         function log(message, type) {
@@ -291,26 +347,34 @@
 
         function showSupportNotice() {
             const notice = el('supportNotice');
-            if (!navigator.bluetooth) {
+            if (!bluetoothSupported) {
                 notice.className = 'notice error';
                 notice.textContent = '当前浏览器不支持 Web Bluetooth。请使用桌面版 Chrome / Edge，或 Android Chrome，并在 HTTPS 或 localhost 环境下打开。';
                 el('connectBtn').disabled = true;
                 return false;
             }
             notice.className = 'notice';
-            notice.textContent = '提示：点击“扫描并连接设备”后，浏览器会弹出蓝牙设备选择框。请选择名称以 EchoGrid- 开头的设备。配网期间请保持页面打开。';
+            notice.textContent = qrToken
+                ? '提示：浏览器会按二维码中的 0xFF 制造商数据令牌筛选设备。点击“扫描并连接设备”后，只需选择自动匹配到的 EchoGrid 设备。配网期间请保持页面打开。'
+                : '提示：未读取到二维码令牌，将按名称前缀 EchoGrid- 筛选设备。设备仍要求二维码中的 OOB 校验码。请优先扫描设备屏幕二维码。';
             return true;
         }
 
         function handleDisconnect() {
             const name = device ? (device.name || '-') : '-';
             log('设备已断开连接：' + name, 'warn');
+            if (codeWaiter) {
+                clearTimeout(codeWaiter.timer);
+                codeWaiter.reject(new Error('设备已断开'));
+                codeWaiter = null;
+            }
             setConnected(false);
             setNotify(false);
             setBusy(false);
             rxCharacteristic = null;
             txCharacteristic = null;
             server = null;
+            oobVerified = false;
             setLastStatus('设备已断开');
         }
 
@@ -323,6 +387,7 @@
             const payloadBytes = new Uint8Array(dataView.buffer, dataView.byteOffset + 1, dataView.byteLength - 1);
             const payload = bytesToUtf8(payloadBytes);
             const info = CODES[code] || { name: 'UNKNOWN', text: '未知返回码', type: 'err' };
+            settleWaiter(code, payload);
 
             let message = '设备返回 0x' + code.toString(16).toUpperCase().padStart(2, '0') + ' ' + info.name + '：' + info.text;
             if (payload) {
@@ -336,11 +401,15 @@
             log(message, info.type);
             setLastStatus(info.text + (payload ? (code === 0x00 ? '（IP: ' + payload + '）' : '（' + payload + '）') : ''));
 
-            if (code === 0x01) {
+            if (code === 0x02) {
+                oobVerified = true;
+                setLastStatus('OOB 校验通过，可以写入配网信息');
+            } else if (code === 0x01) {
                 setBusy(true);
             } else if (code === 0x00) {
                 setBusy(false);
-                log('配网成功。设备将在 3 秒后重启并断开蓝牙连接。', 'ok');
+                log('配网成功。设备将在 3 秒后重启。', 'ok');
+                setLastStatus('配网成功，设备正在重启');
             } else if (code === 0x30) {
                 // busy, keep current busy state but notify user
                 setBusy(true);
@@ -356,8 +425,28 @@
                 el('connectBtn').disabled = true;
                 log('正在打开蓝牙设备选择器…', 'info');
 
+                let filters;
+                if (qrToken) {
+                    try {
+                        const tokenBytes = base64UrlToBytes(qrToken);
+                        filters = [{
+                            manufacturerData: [{
+                                companyIdentifier: 0xFFFF,
+                                dataPrefix: tokenBytes
+                            }]
+                        }];
+                        log('已使用二维码令牌（0xFF 制造商数据）筛选设备', 'info');
+                    } catch (err) {
+                        log('二维码令牌解析失败，回退到设备名前缀筛选：' + err.message, 'warn');
+                        filters = [{ namePrefix: 'EchoGrid-' }];
+                    }
+                } else {
+                    filters = [{ namePrefix: 'EchoGrid-' }];
+                    log('未检测到二维码令牌，将按设备名前缀筛选；设备仍会要求 OOB 校验码。', 'warn');
+                }
+
                 device = await navigator.bluetooth.requestDevice({
-                    filters: [{ namePrefix: 'EchoGrid-' }],
+                    filters,
                     optionalServices: [SERVICE_UUID]
                 });
 
@@ -389,11 +478,15 @@
                     : (err && err.message ? err.message : String(err));
                 log('连接失败：' + message, 'err');
                 setLastStatus('连接失败');
+                if (device?.gatt?.connected) {
+                    device.gatt.disconnect();
+                }
                 setConnected(false);
                 setNotify(false);
                 setBusy(false);
             } finally {
-                el('connectBtn').disabled = busy;
+                el('connectBtn').disabled = busy || !bluetoothSupported
+                    || Boolean(device?.gatt?.connected);
             }
         }
 
@@ -413,17 +506,31 @@
             const pass = el('pass').value;
             const hostname = el('hostname').value.trim();
             const mac = el('mac').value.trim();
+            const oob = el('oob').value.trim();
 
             if (!ssid) throw new Error('SSID 不能为空');
             if (utf8Length(ssid) < 1 || utf8Length(ssid) > 32) throw new Error('SSID 长度需为 1-32 字节');
             if (utf8Length(pass) > 64) throw new Error('密码长度不能超过 64 字节');
             if (hostname && utf8Length(hostname) > 31) throw new Error('主机名长度不能超过 31 字节');
             if (mac && !MAC_RE.test(mac)) throw new Error('MAC 格式错误，应为 AA:BB:CC:DD:EE:FF');
+            if (!oob) throw new Error('缺少 OOB 校验码，请扫描设备屏幕二维码打开本页');
 
             const payload = { ssid, pass };
             if (hostname) payload.hostname = hostname;
             if (mac) payload.mac = mac.toUpperCase();
             return payload;
+        }
+
+        async function writeJson(payload) {
+            const data = new TextEncoder().encode(JSON.stringify(payload));
+            if (rxCharacteristic.writeValueWithResponse) {
+                await rxCharacteristic.writeValueWithResponse(data);
+            } else if (rxCharacteristic.writeValueWithoutResponse) {
+                await rxCharacteristic.writeValueWithoutResponse(data);
+            } else {
+                await rxCharacteristic.writeValue(data);
+            }
+            return data.length;
         }
 
         async function sendProvision(event) {
@@ -447,22 +554,33 @@
                 return;
             }
 
-            const json = JSON.stringify(payload);
-            const data = new TextEncoder().encode(json);
+            const oob = el('oob').value.trim();
 
             try {
+                setBusy(true);
                 el('sendBtn').disabled = true;
-                log('正在写入配网信息：' + JSON.stringify({ ...payload, pass: payload.pass ? '******' : '' }), 'info');
 
-                if (rxCharacteristic.writeValueWithoutResponse) {
-                    await rxCharacteristic.writeValueWithoutResponse(data);
-                } else {
-                    await rxCharacteristic.writeValue(data);
+                if (!oobVerified) {
+                    log('正在发送 OOB 校验码…', 'info');
+                    const authWait = waitForCode([0x02, 0x16, 0x17], 5000);
+                    const authLength = await writeJson({ oob });
+                    log('OOB 校验包已写入 RX（' + authLength + ' 字节），等待设备确认…', 'info');
+                    const authResult = await authWait;
+                    if (authResult.code !== 0x02) {
+                        throw new Error(authResult.code === 0x16
+                            ? 'OOB 校验失败，请重新扫描设备屏幕二维码'
+                            : '设备尚未接受 OOB 校验');
+                    }
+                    log('OOB 校验通过，开始写入 WiFi 参数', 'ok');
                 }
 
-                log('JSON 已写入 RX 特征（' + data.length + ' 字节），等待设备通知…', 'ok');
+                log('正在写入配网信息：' + JSON.stringify({ ...payload, pass: payload.pass ? '******' : '' }), 'info');
+                const length = await writeJson(payload);
+                log('JSON 已写入 RX 特征（' + length + ' 字节），等待设备通知…', 'ok');
                 setLastStatus('已写入，等待设备响应');
+                setBusy(true);
             } catch (err) {
+                cancelWaiter();
                 console.error(err);
                 log('写入失败：' + (err.message || err), 'err');
                 setLastStatus('写入失败');
@@ -481,6 +599,15 @@
         setConnected(false);
         setNotify(false);
         setBusy(false);
+
+        if (qrOob) {
+            el('oob').value = qrOob;
+            el('tokenState').textContent = qrToken ? '已读取（0xFF 令牌 + OOB）' : '已读取 OOB，未读取令牌';
+            log('已从二维码读取 OOB 校验码' + (qrToken ? '和设备令牌' : ''), 'ok');
+        } else {
+            el('tokenState').textContent = qrToken ? '已读取令牌，缺少 OOB' : '未从二维码读取';
+            log('未检测到二维码参数：请扫描设备屏幕二维码，或手动填写 OOB 校验码。', 'warn');
+        }
         log('页面已就绪', 'info');
     </script>
 </body>
