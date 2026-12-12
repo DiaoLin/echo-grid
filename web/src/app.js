@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import cors from 'cors';
 import express from 'express';
-import { config, publicDir } from './config.js';
+import { config, firmwareDir, publicDir } from './config.js';
 import apiRouter from './routes/index.js';
 import ttsRouter from './routes/tts.js';
 import { errorHandler } from './middleware/error.js';
@@ -24,6 +24,24 @@ export function createApp() {
   app.use('/v1/audio/speech', ttsRouter);
 
   app.use('/api', apiRouter);
+
+  // 设备屏幕二维码使用短链接 /p?t=...&o=...，跳转到完整配网页并保留参数。
+  app.get('/p', (req, res) => {
+    const index = req.originalUrl.indexOf('?');
+    const query = index >= 0 ? req.originalUrl.slice(index) : '';
+    res.redirect(302, `/provision.html${query}`);
+  });
+
+  // OTA 固件目录：web/firmware（不放入 public，避免被当普通前端资源）。
+  app.use('/firmware', express.static(firmwareDir, {
+    fallthrough: true,
+    maxAge: '5m',
+  }));
+  app.use('/firmware', (req, res) => {
+    res.status(404).json({
+      error: { code: 'FIRMWARE_NOT_FOUND', message: '固件文件不存在' },
+    });
+  });
 
   // 前端静态文件统一放在 web/public
   app.use(express.static(publicDir, { index: 'index.html' }));

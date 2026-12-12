@@ -1,0 +1,22 @@
+menu "EchoGrid"
+
+    config ECHOGRID_API_BASE
+        string "Backend API base URL"
+        default "https://echogrid.cc.cd"
+        help
+            设备注册、心跳、读数上报和 TTS 使用的后端地址，不要以斜杠结尾。
+
+    config ECHOGRID_INGEST_TOKEN
+        string "Ingest token"
+        default ""
+        help
+            与后端 INGEST_TOKEN 一致。留空表示后端未启用采集令牌。
+
+    config ECHOGRID_DB_OFFSET
+        int "dB SPL calibration offset"
+        default 120
+        range 0 200
+        help
+            INMP441 数字 RMS 转声压级的校准偏移。默认 120 dB，正式使用前应用声级计校准。
+
+endmenu

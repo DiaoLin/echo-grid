@@ -1,0 +1,6 @@
+dependencies:
+  idf: ">=5.2"
+  espressif/cjson: "^1.7.19"
+  nixy4/u8g2: "^0.1.4"
+  lutzbellmann/esp32_aht20_bmp280: "^0.2.2"
+  espressif/qrcode: "^0.2.0"

@@ -20,21 +20,31 @@ EchoGrid 用 ESP32 + 数字麦克风在校园不同测点采集噪声分贝，�
 ## 2. 系统架构
 
 ```
-INMP441 麦克风
-      │ I2S
-      ▼
-   ESP32
-   ├─ 计算Leq
-   ├─ 本地 Web 返回 JSON（Level 1）
-   └─ WiFi 上传到云端（Level 2）
+INMP441 麦克风 ── I2S ──┐
+AHT20 + BMP280 ─ I2C ──┤
+MAX98357A 功放 ─ I2S ──┤
+SSD1306 OLED ── I2C ───┤
+                       ▼
+                     ESP32
+   ├─ 计算 Leq / 温湿度 / 气压
+   ├─ 四行 OLED：hostname/WiFi/时间、温湿度、分贝、气压
+   ├─ BLE 配网：0xFF 令牌 + 二维码 OOB 校验
+   ├─ WiFi 注册、心跳、读数上报
+   ├─ 远程语音指令（TTS → MAX98357A）
+   └─ HTTPS OTA（双分区）
       │
       ▼
-   网页看板
-   ├─ 实时分贝数值
-   ├─ 历史曲线（Chart.js）
-   ├─ 测点列表与状态
-   ├─ 校园平面图噪声热力图
-   └─ 分时段切换 / CSV 导出
+   Node.js + PostgreSQL
+   ├─ /api/readings、/api/points、/api/stats
+   ├─ /api/devices（注册 / 心跳 / 配置 / 指令 / OTA）
+   └─ /api/tts
+      │
+      ▼
+   网页
+   ├─ 数据看板（实时值 / 曲线 / 分时段 / CSV）
+   ├─ 蓝牙配网（Chrome / Edge）
+   ├─ 设备管理（地点 / 主机名 / OTA / 语音）
+   └─ TTS
 ```
 
 **两级实现：**
@@ -47,11 +57,25 @@ INMP441 麦克风
 
 | 组件 | 数量 | 用途 | 备注 |
 |---|---|---|---|
-| ESP32 开发板 | 1—2 | 主控、WiFi、Web 服务 | 已有 |
+| ESP32 开发板 | 1—2 | 主控、WiFi、BLE、OTA | 4MB Flash，双 OTA 分区 |
 | INMP441 I2S 麦克风 | 1—2 | 采集声音 | 核心传感器 |
-| OLED 显示屏（可选） | 1 | 现场显示分贝 | 便于调试 |
+| MAX98357A I2S 功放 + 小喇叭 | 1 | 播放远程语音 / TTS | 16 kHz PCM |
+| AHT20 + BMP280 | 1 | 温度、湿度、气压 | 共用 I2C 总线 |
+| SSD1306 OLED 128×64 | 1 | 四行现场显示 + 配网二维码 | I2C 0x3C |
 | 面包板 + 杜邦线 | 若干 | 连接 | — |
 | 移动电源 | 1 | 移动采集供电 | — |
+
+### 默认引脚
+
+| 功能 | 信号 | GPIO |
+|---|---|---|
+| INMP441 | SCK / WS / SD | 16 / 4 / 17 |
+| MAX98357A | BCLK / LRC / DIN | 27 / 14 / 13 |
+| I2C（OLED + AHT20 + BMP280） | SDA / SCL | 21 / 22 |
+| 麦克风采样率 | — | 32000 Hz |
+| 功放采样率 | — | 16000 Hz |
+
+INMP441 的 24 位数据在 32 位 I2S slot 中左对齐；固件按数字 RMS 计算 dBFS，再加 `CONFIG_ECHOGRID_DB_OFFSET`（默认 120 dB）得到近似声压级，正式测量前必须用声级计校准。
 
 > 安全说明：本项目只使用低压直流电，不接触 220V 市电。
 
@@ -59,13 +83,14 @@ INMP441 麦克风
 
 ## 4. 软件技术栈
 
-- **固件**：Arduino C++
-- **传感器驱动**：I2S 麦克风库
-- **通信**：ESP32 本地 HTTP 服务 / WiFi POST
+- **固件**：ESP-IDF 5.2+（C，`firmware/main/`）；旧版 Arduino `firmware/main.ino` 保留作参考
+- **传感器驱动**：I2S 麦克风 / 功放、AHT20 + BMP280（I2C）、SSD1306 OLED（U8g2）
+- **通信**：WiFi HTTPS 上报；BLE + Web Bluetooth 配网
 - **后端**：Node.js + Express（`web/`，标准 npm 包，作为独立子树维护）
-- **数据库**：PostgreSQL（测点、分贝读数、时段）
-- **前端**：HTML + CSS + JavaScript
+- **数据库**：PostgreSQL（测点、分贝读数、设备档案、设备指令）
+- **前端**：HTML + CSS + JavaScript（数据看板 / 配网 / 设备管理 / TTS）
 - **语音合成**：Edge TTS 代理，支持 MP3 / PCM / WAV（ESP32）
+- **OTA**：`esp_https_ota`，双 OTA 分区 + `web/firmware/manifest.json`
 - **图表**：Chart.js
 - **热力图**：校园平面图底图 + SVG/Canvas 彩色圆点，按距离加权简易插值
 - **数据格式**：JSON，可导出 CSV
@@ -77,31 +102,30 @@ INMP441 麦克风
 ```
 echo-grid/
 ├── README.md
-├── firmware/                 # ESP32 采集程序
-│   ├── main.ino              
-│   └── echo.cpp     
-├── web/                      # 网页看板 + Node.js 后端（独立子树）
-│   ├── src/                  # 后端 API（Express + PostgreSQL）
-│   ├── migrations/           # 数据库表结构
-│   ├── public/               # 前端静态文件（数据看板 / 蓝牙配网 / TTS）
-│   │   ├── index.html        # 数据看板
-│   │   ├── provision.html    # 蓝牙配网
-│   │   └── tts.html          # 语音合成
-│   │   ├── css/
-│   │   ├── js/
-│   │   │   ├── chart.js
-│   │   │   └── heatmap.js
-│   │   └── assets/
-│   │       └── campus-map.png # 校园平面图底图
-│   ├── package.json          # 标准 npm 包配置
-│   └── README.md             # 后端启动与接口文档
-├── data/
-│   ├── raw/                  # 原始采集数据
-│   └── processed/            # 整理后的数据、CSV
-├── docs/
-│   ├── 研究设计.docx          
-│   ├── 测点布局图.png
-│   └── 校准记录.md
+├── firmware/                    # ESP-IDF 5.2+ 工程
+│   ├── CMakeLists.txt
+│   ├── partitions.csv           # 4MB Flash：NVS + 双 OTA + SPIFFS
+│   ├── sdkconfig.defaults
+│   ├── main/
+│   │   ├── main.c               # 启动、任务、心跳/上报循环
+│   │   ├── provision.c/.h       # BLE GATT、OOB、二维码、令牌广播
+│   │   ├── display.c/.h         # SSD1306 四行界面 + QR
+│   │   ├── audio.c/.h           # INMP441 Leq、MAX98357A TTS
+│   │   ├── sensors.c/.h         # AHT20 / BMP280
+│   │   ├── wifi.c/.h            # WiFi / SNTP
+│   │   ├── api.c/.h             # 注册 / 读数 / 心跳 / 指令
+│   │   ├── ota.c/.h             # esp_https_ota
+│   │   └── config_store.c/.h    # NVS 配置
+│   └── main.ino                 # 旧版 Arduino 参考
+├── web/                         # 网页 + Node.js 后端（独立子树）
+│   ├── src/                     # Express API
+│   ├── migrations/              # 001 基础表 / 002 传感器 / 003 设备
+│   ├── public/                  # 数据看板 / 配网 / 设备管理 / TTS
+│   ├── firmware/                # OTA .bin + manifest.json
+│   ├── test/                    # node:test
+│   ├── package.json
+│   └── README.md
+├── cad/                         # CAD 模型与导出（独立内容）
 └── .gitignore
 ```
 
@@ -145,11 +169,24 @@ CSV 表头：`point_id,location,time,db,period,pressure,temperature,humidity`
 
 ## 7. 快速开始（Level 1）
 
-1. 给 ESP32 编写程序。
-2. 按接线图连接 INMP441（I2S：SCK / WS / SD / VCC / GND）。
-3. 编译并刷入固件
-4. 浏览器访问 ESP32 的 IP 地址，应能看到 JSON 或简易页面。
-5. 按 `web/README.md` 启动后端（Node.js + PostgreSQL），浏览器访问 `http://localhost:3000`，确认能读取并显示数据；前端文件放在 `web/public`。首次启动会自动创建数据库和表（数据库账号需有 `CREATEDB` 权限），详见 `web/README.md`。
+### 后端
+
+1. 准备 PostgreSQL 14+，在 `web/.env` 中填写 `DATABASE_URL`（或 `PG*` 变量）。
+2. `cd web && npm install && npm start`；首次启动会自动建库、执行迁移。
+3. 浏览器打开 `http://localhost:3000` 查看数据看板，`/devices.html` 查看设备，`/provision.html` 配网。
+
+### 固件（ESP-IDF 5.2+）
+
+1. 安装 ESP-IDF 5.2 或更新版本，执行 `idf.py set-target esp32`。
+2. `cd firmware && idf.py menuconfig`：
+   - `EchoGrid → Backend API base URL` 默认 `https://echogrid.cc.cd`
+   - `EchoGrid → Ingest token` 与后端 `INGEST_TOKEN` 一致（未启用可留空）
+   - `AHT20+BMP280 Sensor configuration` 确认 SDA=21、SCL=22；BMP280 地址默认 `0x77`，模块 SDO 接地时改为 `0x76`
+3. 按上表接线，`idf.py build flash monitor`。
+4. 首次启动如果没有 WiFi 配置，OLED 显示二维码；用 Chrome / Edge 扫码，完成 BLE 配网。
+5. 设备联网后自动注册、心跳并每 30 秒上报；后台设备管理页可改地点、下发 OTA、播放语音。
+
+详细构建、OTA manifest 和 BLE 协议见 `firmware/README.md` 与 `web/README.md`。
 
 当前用手机 APP 验证方法，后续 ESP32 自动采集
 
@@ -159,10 +196,11 @@ CSV 表头：`point_id,location,time,db,period,pressure,temperature,humidity`
 
 低成本麦克风不能直接等同于专业声级计。校准步骤：
 
-1. 在同一位置、同一时段，用手机分贝 APP 和 ESP32 同时测量。
+1. 在同一位置、同一时段，用手机分贝 APP（或声级计）和 ESP32 同时测量。
 2. 记录多组数据，计算 ESP32 读数与参考读数的偏移量或比例关系。
-3. 后续数据统一按该关系修正。
-4. 校准记录写入 `docs/校准记录.md`。
+3. 固件中的近似公式为 `dB SPL ≈ 20·log10(RMS) + CONFIG_ECHOGRID_DB_OFFSET`，默认偏移 120 dB；用 `idf.py menuconfig → EchoGrid → dB SPL calibration offset` 调整。
+4. 后续数据统一按该关系修正，并在报告里说明校准条件。
+5. 校准记录建议写入独立文档（当前仓库未包含 `docs/` 目录，可自行创建）。
 
 ---
 
@@ -201,7 +239,7 @@ CSV 表头：`point_id,location,time,db,period,pressure,temperature,humidity`
 | WiFi 不稳定 | 保留 SD 卡 / 串口 CSV 离线备份 |
 | 网页开发慢 | 先用 Chart.js 模板 + 假数据搭 P0，再替换真实数据 |
 | 热力图复杂 | 先用彩色圆点 + 简易插值，不追求专业 GIS |
-| 隐私问题 | 只存分贝值、时间和测点编号，不录音 |
+| 隐私问题 | 不录音；数据库保存分贝、温湿度、气压、测点与设备档案（主机名/MAC/IP/固件），不保存 WiFi 密码 |
 
 ---
 
