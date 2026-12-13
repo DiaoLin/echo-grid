@@ -4,7 +4,7 @@ import { firmwareDir } from '../config.js';
 
 const MANIFEST_FILE = path.join(firmwareDir, 'manifest.json');
 
-function readManifest() {
+export function readManifest() {
   try {
     const text = fs.readFileSync(MANIFEST_FILE, 'utf8');
     const data = JSON.parse(text);
@@ -93,6 +93,14 @@ export function resolveOtaForDevice(device, req) {
   if (entry.version && device.firmware_version && entry.version === device.firmware_version) {
     return null;
   }
+  return entry;
+}
+
+/** 把某个通道指向新的固件条目并写回 manifest。 */
+export function updateManifestEntry(channel, entry) {
+  const manifest = readManifest();
+  manifest[channel] = entry;
+  fs.writeFileSync(MANIFEST_FILE, JSON.stringify(manifest, null, 2) + '\n');
   return entry;
 }
 
