@@ -1,6 +1,12 @@
 # OTA 固件目录
 
-把 ESP-IDF 编译生成的 `build/echogrid.bin` 复制到这里，然后在 `manifest.json` 中登记版本信息。
+**推荐：直接在设备管理页上传**
+
+打开 `/devices.html` →「固件仓库」→ 选择 `.bin` 文件、填写版本号、选择通道，点「上传固件」。
+后端会保存文件到本目录、计算 MD5 并自动写入 `manifest.json`，随后在设备卡片中「下发 OTA」即可。
+接口：`POST /api/firmware/upload`（multipart：`file`、`version`、`channel`，后端启用 `INGEST_TOKEN` 时需携带令牌）。
+
+也可以手动放置：把 ESP-IDF 编译生成的 `build/echogrid.bin` 复制到这里，然后在 `manifest.json` 中登记版本信息。
 
 示例：
 

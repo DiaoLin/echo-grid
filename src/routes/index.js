@@ -7,6 +7,7 @@ import stats from './stats.js';
 import exportCsv from './export.js';
 import tts from './tts.js';
 import devices from './devices.js';
+import firmware from './firmware.js';
 
 const router = Router();
 
@@ -31,6 +32,8 @@ router.get('/', (req, res) => {
       updateDevice: 'PATCH /api/devices/:device_id',
       pushOta: 'POST /api/devices/:device_id/ota',
       sendCommand: 'POST /api/devices/:device_id/commands',
+      firmwareManifest: 'GET /api/firmware',
+      uploadFirmware: 'POST /api/firmware/upload（multipart：file、version、channel）',
     },
     periods: ['课间', '午休', '放学'],
     timezone: `UTC${config.tzOffsetMinutes >= 0 ? '+' : '-'}${String(
@@ -63,6 +66,7 @@ router.use('/stats', stats);
 router.use('/export.csv', exportCsv);
 router.use('/tts', tts);
 router.use('/devices', devices);
+router.use('/firmware', firmware);
 
 // /api 下未匹配的路径统一返回 JSON 404
 router.use((req, res) => {
