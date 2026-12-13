@@ -1,26 +1,28 @@
 # EchoGrid ESP32 固件（ESP-IDF 5.2+）
 
-本目录是 EchoGrid 的 ESP-IDF 工程。旧版 Arduino `main.ino` 保留在根目录，仅作参考；新功能（BLE 配网、四行 OLED、AHT20/BMP280、远程语音、OTA）都在 `main/` 下用 C 实现。
+本目录是 EchoGrid 的 ESP-IDF 工程（C++ 源码，`main/*.cpp`），包含 BLE 配网、四行 OLED、AHT20/BMP280、远程语音、OTA 等功能。
 
 ## 1. 功能概览
 
 | 模块 | 文件 | 说明 |
 |---|---|---|
-| 启动与任务 | `main.c` | 初始化、WiFi 连接、UI/音频/传感器/网络任务 |
-| 配置存储 | `config_store.c` | NVS 保存 SSID、密码、hostname、MAC、point_id、location |
-| BLE 配网 | `provision.c` | Bluedroid GATT Server、0xFF 广播令牌、二维码 OOB、WiFi 连接 |
-| OLED | `display.c` | SSD1306 128×64，U8g2 14px 中英文字体，四行主界面 + QR |
-| 音频 | `audio.c` | INMP441 32 kHz 输入计算 Leq，MAX98357A 16 kHz 播放 TTS |
-| 传感器 | `sensors.c` | AHT20 + BMP280，共用 I2C 总线 |
-| WiFi | `wifi.c` | STA 连接、重连、SNTP |
-| 后端 | `api.c` | 注册、读数上报、心跳、配置同步、语音指令 ACK |
-| OTA | `ota.c` | `esp_https_ota` 下载并写入 OTA 分区 |
+| 启动与任务 | `main.cpp` | 初始化、WiFi 连接、UI/音频/传感器/网络任务 |
+| 配置存储 | `config_store.cpp` | NVS 保存 SSID、密码、hostname、MAC、point_id、location；支持远程擦除 |
+| BLE 配网 | `provision.cpp` | Bluedroid GATT Server、0xFF 广播令牌、二维码 OOB（8 字节）、WiFi 连接 |
+| OLED | `display.cpp` + `ui_font.cpp` | SSD1315 128×64，U8g2 14px 中文子集字体，四行主界面 + QR + 状态提示 |
+| 音频 | `audio.cpp` + `alert_sound.cpp` | INMP441 32 kHz 输入计算 Leq；MAX98357A 播放 TTS 与内置告警音 |
+| 传感器 | `sensors.cpp` | AHT20 + BMP280，共用 I2C 总线 |
+| WiFi / 时间 | `wifi.cpp` | STA 连接、重连、自定义 MAC、SNTP + HTTP Date 兜底、DNS 兜底 |
+| 后端 | `api.cpp` | 注册、读数上报、心跳、配置同步、语音指令 ACK |
+| OTA | `ota.cpp` | `esp_https_ota` 下载并写入 OTA 分区 |
 
 ## 2. 环境与依赖
 
-- ESP-IDF **5.2 或更新**（ESP32，4MB Flash）
+- ESP-IDF **5.2 或更新**（本项目在 6.1 上开发验证；ESP32，4MB Flash）
+- 源码为 C++（`main/*.cpp`）
 - 组件由 `main/idf_component.yml` 自动下载：
-  - `nixy4/u8g2`（SSD1306 与 `u8g2_font_wqy14_t_gb2312`）
+  - `espressif/cjson`（JSON 解析）
+  - `nixy4/u8g2`（SSD1306/SSD1315 驱动与字体内核）
   - `lutzbellmann/esp32_aht20_bmp280`（AHT20 + BMP280）
   - `espressif/qrcode`（设备屏幕二维码）
 
@@ -44,9 +46,9 @@ idf.py build
 | MAX98357A | BCLK | 27 |
 | MAX98357A | LRC | 14 |
 | MAX98357A | DIN | 13 |
-| AHT20 / BMP280 / SSD1306 | SDA | 21 |
-| AHT20 / BMP280 / SSD1306 | SCL | 22 |
-| SSD1306 | I2C 地址 | `0x3C` |
+| AHT20 / BMP280 / OLED | SDA | 21 |
+| AHT20 / BMP280 / OLED | SCL | 22 |
+| OLED SSD1315（NFP1315 屏） | I2C 地址 | `0x3C`（模块标注的 `0x78` 是 8 位地址） |
 | AHT20 | I2C 地址 | `0x38` |
 | BMP280 | I2C 地址 | `0x77`（SDO 接地为 `0x76`） |
 
@@ -63,7 +65,10 @@ idf.py build
 |---|---|---|
 | `Backend API base URL` | `https://echogrid.cc.cd` | 不要以 `/` 结尾 |
 | `Ingest token` | 空 | 与后端 `INGEST_TOKEN` 一致；后端未启用可留空 |
-| `dB SPL calibration offset` | `120` | `dB SPL ≈ 20·log10(RMS) + offset` |
+| `dB SPL calibration offset` | `120` | `dB SPL ≈ 20·log10(RMS) + offset`；用声级计对比后修正 |
+
+其他常量在 `main/app_config.h`：告警阈值 `DB_ALERT_THRESHOLD`（默认 80 dB）、告警冷却
+`DB_ALERT_COOLDOWN_MS`、上报/心跳周期等。已启用 IPv6（`CONFIG_LWIP_IPV6`）。
 
 传感器引脚和 BMP280 地址在 **AHT20+BMP280 Sensor configuration** 菜单中；本工程 `sdkconfig.defaults` 已设为 SDA=21、SCL=22、地址 `0x77`。
 
@@ -71,16 +76,23 @@ idf.py build
 
 ## 5. OLED 主界面
 
-字体固定为 `u8g2_font_wqy14_t_gb2312`：中文 14px 宽，英文约 7px 宽。布局为 128×64 四行：
+字体为文泉驿 14px 中文**子集**（`ui_font.cpp`，约 6.7KB，只含源码里实际用到的字符，
+由 `tools/make_font_subset.py` 用 u8g2 官方 `bdfconv` 从 BDF 生成）：中文 14px 宽，英文约 7px 宽。布局为 128×64 四行：
 
 | 行 | 左侧 | 中间 | 右侧 | 行距 |
 |---|---|---|---|---|
-| 1 | hostname（超宽截断为 `..`） | 14×14 WiFi 图标 | `HH:MM` | 4px |
+| 1 | hostname（最长 72px，超出截断为 `..`） | WiFi 图标（距时间 3px） | `HH:MM` | 4px |
 | 2 | `温湿度` | — | `25.0C/50%` | 2px |
 | 3 | `分贝` | — | `62.3dB` | 2px |
 | 4 | `气压` | — | `1013hPa` | 底部 |
 
 基线分别为 12 / 30 / 46 / 62，对应 14px 字高和 4/2/2px 行距。传感器未就绪时右侧显示 `--C/--%`、`----hPa`。
+
+WiFi 图标随信号强度变化（`RSSI ≥ -60` 两层弧、`≥ -80` 一层弧、更弱只剩圆点，未连接显示斜杠），
+时间未同步时显示 `--:--`。
+
+启动阶段会有状态覆盖层：`WiFi 连接中`、`同步时间中`、`注册设备中`；后台删除设备后显示
+`设备已删除 / 重启进入配网`。
 
 配网界面：
 
@@ -94,6 +106,8 @@ https://echogrid.cc.cd/p?t=<base64url token>&o=<base64url oob>
 ```
 
 `/p` 由后端 302 到 `/provision.html` 并保留参数，减少二维码密度。
+
+二维码按纠错等级 LOW、无额外白边绘制，尽量增大模块尺寸（64×64 区域）方便手机识别。
 
 ## 6. BLE 配网与 OOB
 
@@ -156,7 +170,7 @@ filters: [{
 
 - Web Bluetooth 没有 API 把本地 OOB 数据交给浏览器/系统的 BLE 配对流程；
 - 原生 LE SC OOB 需要双方交换 OOB 数据，而设备二维码只能携带设备自己的数据；
-- 因此本工程用二维码作为带外通道，先校验 16 字节 OOB 密钥，再接受 WiFi 参数。
+- 因此本工程用二维码作为带外通道，先校验 8 字节 OOB 密钥，再接受 WiFi 参数。
 
 这能防止未扫码的人随意配网，但安全边界仍取决于二维码是否被拍照/泄露；设备重启后会重新生成 token 和 OOB。
 
@@ -165,7 +179,8 @@ filters: [{
 设备启动后：
 
 1. 从 NVS 读取 WiFi；没有配置则进入 BLE 配网。
-2. 连接 WiFi，启动 SNTP（`pool.ntp.org`、`ntp.aliyun.com`，时区 `CST-8`）。
+2. 连接 WiFi，启动 SNTP（`pool.ntp.org`、`ntp.aliyun.com`，时区 `CST-8`）；
+   若 NTP 被防火墙拦截，则用后端 HTTP 响应的 `Date` 头兜底同步时间。
 3. 调用 `POST /api/devices/register`：
 
    ```json
@@ -188,6 +203,11 @@ filters: [{
    - `data.ota`：需要执行的 OTA；
    - `data.command`：待执行的 `speak` 指令。
 
+   心跳返回 **404**（设备已在后台删除）时：设备擦除整个 NVS 并重启，自动进入配网模式。
+
+配网时填写的 `mac` 既作为 `device_id` 上报，也会在重启后真正应用到 STA 网卡
+（`esp_wifi_set_mac`），路由器后台能看到该 MAC。
+
 `point_id` 由 hostname 清洗得到（只保留字母、数字、`_`、`-`），默认 location 为“未设置”。首次注册采用设备上报的 `point_id` / hostname / location；之后后台设备管理页是权威来源，设备重启或重复注册不会覆盖管理员修改。后台修改后，下一次心跳会同步回设备 NVS。
 
 ## 8. 远程语音
@@ -199,7 +219,9 @@ POST /api/devices/:device_id/commands
 { "type": "speak", "text": "上课铃即将响起" }
 ```
 
-设备心跳拿到指令后调用 `POST /api/tts`，请求 `format=pcm`、`sample_rate=16000`，把返回的 PCM 直接写入 MAX98357A。播放完成/失败后调用 ACK 接口。TTS 文本最长 1000 字。
+设备心跳拿到指令后调用 `POST /api/tts`，请求 `format=pcm`、`sample_rate=16000`。PCM 通过流缓冲播放：HTTP 接收与 I2S 播放由独立任务解耦，网络短暂停顿会补静音而不是复读最后一段。播放完成/失败后调用 ACK 接口。TTS 文本最长 1000 字。
+
+本地自动告警（分贝超过 `DB_ALERT_THRESHOLD`）不联网：提示音已作为常量数组编入 flash（`alert_sound.cpp`，由 `firmware/tools/embed_alert.py` 从 TTS 生成的 PCM 转换而来），直接由 I2S 播放。
 
 ## 9. OTA
 
@@ -254,7 +276,8 @@ POST /api/devices/:device_id/commands
 | OTA 404 | `manifest.json` 的 `url` 文件是否真实存在于 `web/firmware/` |
 | 分贝偏高/偏低 | 调整 `CONFIG_ECHOGRID_DB_OFFSET`，并用声级计校准 |
 | 远程语音没声音 | MAX98357A 接线、SD 模式、喇叭；TTS 接口是否返回 200 |
+| 时间显示 `--:--` | SNTP 未同步；固件会用 HTTP Date 兜底，串口查看 `HTTP 时间同步请求失败` 等日志 |
+| 域名解析失败（`getaddrinfo() returns 202`） | DHCP 未下发 DNS；固件会自动补 `223.5.5.5` / `119.29.29.29`，串口会打印当前 DNS |
+| 后台删除设备后设备仍在运行 | 最长 60 秒后（下一次心跳收到 404）会自动清空 NVS 并重启进入配网 |
+| 自定义 MAC 不生效 | 需重新配网保存后重启；MAC 必须是单播地址（首字节最低位为 0） |
 
-## 11. 旧版 Arduino
-
-`firmware/main.ino` 是最初的 Arduino 单文件版本，仅包含 I2S 麦克风与串口/本地 HTTP 逻辑，不再维护。新硬件功能、BLE 配网、设备管理和 OTA 均以 ESP-IDF 工程为准。
