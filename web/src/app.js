@@ -3,6 +3,7 @@ import path from 'node:path';
 import cors from 'cors';
 import express from 'express';
 import { config, firmwareDir, publicDir } from './config.js';
+import { getFirmwareByFilename } from './lib/firmware-store.js';
 import apiRouter from './routes/index.js';
 import ttsRouter from './routes/tts.js';
 import { errorHandler } from './middleware/error.js';
@@ -32,7 +33,20 @@ export function createApp() {
     res.redirect(302, `/provision.html${query}`);
   });
 
-  // OTA 固件目录：web/firmware（不放入 public，避免被当普通前端资源）。
+  // OTA 固件：上传的固件只存在进程内存里（容器无可写卷），按文件名提供下载。
+  app.get('/firmware/:filename', (req, res) => {
+    const entry = getFirmwareByFilename(path.basename(req.params.filename));
+    if (!entry) {
+      return res.status(404).json({
+        error: { code: 'FIRMWARE_NOT_FOUND', message: '固件文件不存在' },
+      });
+    }
+    res.type('application/octet-stream');
+    res.set('Content-Length', String(entry.data.length));
+    return res.send(entry.data);
+  });
+
+  // 磁盘上的 OTA 固件目录：web/firmware（不放入 public，避免被当普通前端资源）。
   app.use('/firmware', express.static(firmwareDir, {
     fallthrough: true,
     maxAge: '5m',

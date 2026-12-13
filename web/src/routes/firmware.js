@@ -1,11 +1,8 @@
 import crypto from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
 import { Router } from 'express';
 import multer from 'multer';
-import { firmwareDir } from '../config.js';
 import { HttpError, ValidationError } from '../lib/errors.js';
-import { readManifest, updateManifestEntry } from '../lib/ota.js';
+import { listFirmware, saveFirmware } from '../lib/firmware-store.js';
 import { requireIngestToken } from '../middleware/auth.js';
 
 const router = Router();
@@ -19,9 +16,9 @@ const upload = multer({
 const CHANNEL_PATTERN = /^[A-Za-z0-9_-]{1,32}$/;
 const VERSION_PATTERN = /^[A-Za-z0-9._-]{1,32}$/;
 
-// 当前固件清单（各通道登记的版本）。
+// 当前各通道的固件版本（只存内存，容器没有可写卷）。
 router.get('/', (req, res) => {
-  res.json({ data: readManifest() });
+  res.json({ data: listFirmware() });
 });
 
 // 上传固件并登记到指定 OTA 通道，随后在设备管理页下发。
@@ -34,7 +31,9 @@ router.post(
       if (err.code === 'LIMIT_FILE_SIZE') {
         return next(new HttpError(413, 'FIRMWARE_TOO_LARGE', '固件不能超过 8MB'));
       }
-      return next(err);
+      // 非 multipart 请求、字段名不对等解析错误
+      return next(new HttpError(400, 'INVALID_UPLOAD',
+        `固件上传格式错误：${err.message}`));
     });
   },
   (req, res, next) => {
@@ -58,20 +57,17 @@ router.post(
       }
       const notes = req.body.notes ? String(req.body.notes).slice(0, 200) : null;
 
-      const filename = `echogrid-${version}.bin`;
-      fs.mkdirSync(firmwareDir, { recursive: true });
-      fs.writeFileSync(path.join(firmwareDir, filename), file.buffer);
-
-      const entry = {
+      const entry = saveFirmware({
+        channel,
         version,
-        url: `/firmware/${filename}`,
+        filename: `echogrid-${version}.bin`,
         md5: crypto.createHash('md5').update(file.buffer).digest('hex'),
         size: file.buffer.length,
-        ...(notes ? { notes } : {}),
-      };
-      updateManifestEntry(channel, entry);
-
-      res.status(201).json({ data: { channel, ...entry } });
+        notes,
+        data: file.buffer,
+      });
+      const { data, ...meta } = entry;
+      res.status(201).json({ data: meta });
     } catch (err) {
       next(err);
     }

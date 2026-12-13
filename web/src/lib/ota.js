@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { firmwareDir } from '../config.js';
+import { getFirmwareByChannel } from './firmware-store.js';
 
 const MANIFEST_FILE = path.join(firmwareDir, 'manifest.json');
 
@@ -58,8 +59,18 @@ function normalizeEntry(entry, req) {
   };
 }
 
-/** 返回某个通道在 manifest 中登记的 OTA 信息。 */
+/** 返回某个通道的 OTA 信息：优先内存中上传的固件，其次 manifest.json。 */
 export function getOtaEntry(channel, req) {
+  const uploaded = getFirmwareByChannel(channel);
+  if (uploaded) {
+    return {
+      version: uploaded.version,
+      url: absoluteUrl(uploaded.url, req),
+      md5: uploaded.md5,
+      size: uploaded.size,
+      notes: uploaded.notes,
+    };
+  }
   const manifest = readManifest();
   return normalizeEntry(channelEntry(manifest, channel), req);
 }
