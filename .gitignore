@@ -14,3 +14,4 @@ firmware/dependencies.lock
 __pycache__/
 *.pyc
 .vscode/
+web/firmware/*.bin

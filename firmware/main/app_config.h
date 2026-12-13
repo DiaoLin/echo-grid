@@ -3,7 +3,7 @@
 #include <stdint.h>
 #include "sdkconfig.h"
 
-#define ECHOGRID_FW_VERSION "0.1.0"
+#define ECHOGRID_FW_VERSION "0.2.0"
 #define ECHOGRID_HARDWARE "esp32"
 
 #ifndef CONFIG_ECHOGRID_API_BASE

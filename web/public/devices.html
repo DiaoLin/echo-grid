@@ -159,6 +159,38 @@
     <section class="panel">
       <div class="panel-header">
         <div>
+          <div class="panel-title">固件仓库</div>
+          <div class="panel-subtitle">上传 ESP32 固件（.bin），登记到 OTA 通道后即可在设备卡片中「下发 OTA」。</div>
+        </div>
+      </div>
+      <div class="panel-body">
+        <div class="toolbar">
+          <div class="field">
+            <label for="fwFile">固件文件（.bin）</label>
+            <input id="fwFile" type="file" accept=".bin,application/octet-stream">
+          </div>
+          <div class="field">
+            <label for="fwVersion">版本号</label>
+            <input id="fwVersion" placeholder="例如 0.2.0">
+          </div>
+          <div class="field">
+            <label for="fwChannel">登记通道</label>
+            <select id="fwChannel">
+              <option value="stable" selected>stable</option>
+              <option value="beta">beta</option>
+            </select>
+          </div>
+          <div class="actions">
+            <button class="btn btn-primary" id="uploadBtn">上传固件</button>
+          </div>
+        </div>
+        <div class="footer-note" id="fwInfo">尚未加载固件清单。</div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-header">
+        <div>
           <div class="panel-title">设备列表</div>
           <div class="panel-subtitle">地点和主机名保存后，设备会在下一次心跳（约 60 秒）自动同步。</div>
         </div>
@@ -367,6 +399,50 @@
       return card;
     }
 
+    async function loadFirmware() {
+      try {
+        const body = await api('/api/firmware');
+        const entries = Object.entries(body.data || {}).filter(([, v]) => v && v.version);
+        el('fwInfo').textContent = entries.length
+          ? '当前通道：' + entries.map(([k, v]) => `${k} → ${v.version}`).join('，')
+          : '固件仓库为空，上传后会显示在这里。';
+      } catch (err) {
+        el('fwInfo').textContent = '读取固件清单失败：' + err.message;
+      }
+    }
+
+    async function uploadFirmware() {
+      const file = el('fwFile').files[0];
+      const version = el('fwVersion').value.trim();
+      const channel = el('fwChannel').value;
+      if (!file) {
+        showNotice('请选择固件文件', 'error');
+        return;
+      }
+      if (!version) {
+        showNotice('请填写版本号', 'error');
+        return;
+      }
+      const form = new FormData();
+      form.append('file', file);
+      form.append('version', version);
+      form.append('channel', channel);
+
+      el('uploadBtn').disabled = true;
+      try {
+        // 注意：FormData 不能手动设置 Content-Type，由浏览器生成 boundary。
+        await api('/api/firmware/upload', { method: 'POST', body: form });
+        showNotice(`固件 ${version} 已登记到 ${channel} 通道，可在设备卡片中下发 OTA。`, 'success');
+        el('fwFile').value = '';
+        el('fwVersion').value = '';
+        await loadFirmware();
+      } catch (err) {
+        showNotice('上传固件失败：' + err.message, 'error');
+      } finally {
+        el('uploadBtn').disabled = false;
+      }
+    }
+
     async function loadDevices() {
       try {
         const [health, body] = await Promise.all([
@@ -545,11 +621,13 @@
     el('channelFilter').addEventListener('change', () => {
       showNotice('切换 OTA 通道后，点击设备卡片中的“下发 OTA”生效。');
     });
+    el('uploadBtn').addEventListener('click', uploadFirmware);
 
     const savedToken = localStorage.getItem(TOKEN_KEY);
     if (savedToken) el('tokenInput').value = savedToken;
     setupAuto();
     loadDevices();
+    loadFirmware();
   </script>
 </body>
 </html>
